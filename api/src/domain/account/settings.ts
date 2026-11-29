@@ -1,9 +1,10 @@
 import { and, eq, ne } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { Tags, UserSettings, type UserSettingsRow } from "../../schema.ts";
+import { effectiveFamily, isFamilyAvailable } from "../core/ai-models.ts";
 import { Database, newId, orDieOnDbError, transaction } from "../core/database.ts";
 import { FALLBACK_TIME_ZONE, isValidTimeZone } from "../core/dates.ts";
-import { decodeInput } from "../core/model.ts";
+import { decodeInput, InvalidInput } from "../core/model.ts";
 import { USER_COLOR, type UserColor } from "../tags/model.ts";
 import { listTags, SYSTEM_TAGS } from "../tags/tags.ts";
 import { queueTiboEvent } from "../tibo/tibo.ts";
@@ -22,6 +23,7 @@ const toSettings = (row: UserSettingsRow): Settings =>
     tiboDeadlineNudges: row.tiboDeadlineNudges,
     tiboHabitCheck: row.tiboHabitCheck,
     tiboEveningTime: row.tiboEveningTime,
+    tiboModelFamily: effectiveFamily(row.tiboModelFamily),
   });
 
 const missingSettings = (userId: string) =>
@@ -67,6 +69,9 @@ export const getSettings = Effect.fn("getSettings")(function* (userId: string) {
 
 export const updateSettings = Effect.fn("updateSettings")(function* (userId: string, patch: SettingsPatch) {
   const values = yield* decodeInput(SettingsPatch)(patch);
+  if (values.tiboModelFamily !== undefined && !isFamilyAvailable(values.tiboModelFamily)) {
+    return yield* new InvalidInput({ message: "That model family isn't available yet." });
+  }
   if (Object.keys(values).length === 0) return yield* getSettings(userId);
   const db = yield* Database;
   const touchesTibo = TIBO_PROACTIVE_KEYS.some((key) => key in values);

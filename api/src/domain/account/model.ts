@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import { Privacy } from "../core/model.ts";
 import { RelayPolicy } from "../relays/model.ts";
 import { UserColor } from "../tags/model.ts";
-import { TiboEveningTime, TiboMorningTime } from "../tibo/model.ts";
+import { ModelFamily, TiboEveningTime, TiboMorningTime } from "../tibo/model.ts";
 
 export const TIME_ZONE_MAX_LENGTH = 64;
 export const DELETE_ACCOUNT_CONFIRM_MAX_LENGTH = 64;
@@ -17,6 +17,7 @@ export const SettingsPatch = Schema.Struct({
   tiboDeadlineNudges: Schema.optionalKey(Schema.Boolean),
   tiboHabitCheck: Schema.optionalKey(Schema.Boolean),
   tiboEveningTime: Schema.optionalKey(TiboEveningTime),
+  tiboModelFamily: Schema.optionalKey(ModelFamily),
 });
 export type SettingsPatch = typeof SettingsPatch.Type;
 
@@ -46,4 +47,5 @@ export class Settings extends Schema.Class<Settings>("Settings")({
   tiboDeadlineNudges: Schema.Boolean,
   tiboHabitCheck: Schema.Boolean,
   tiboEveningTime: TiboEveningTime,
+  tiboModelFamily: ModelFamily,
 }) {}

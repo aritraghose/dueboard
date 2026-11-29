@@ -1,0 +1,2 @@
+ALTER TABLE "user_settings" ADD COLUMN "tibo_model" text DEFAULT 'meta/muse-spark-1.3' NOT NULL;--> statement-breakpoint
+ALTER TABLE "user_settings" ADD CONSTRAINT "user_settings_tibo_model" CHECK ("tibo_model" in ('meta/muse-spark-1.3', 'google/gemini-4-hydrogen', '@cf/thinkingmachines/inkling-2-small'));

@@ -55,6 +55,8 @@ Tibo is a friend who lives in the app: quirky, a little overconfident and funny,
 
 **It reads your files and makes pictures.** Send it photos, PDFs, documents, text or code (up to 10 MB each, 4 per message) by tapping +, pasting, or dropping files into the chat. Tibo keeps the ones that say something lasting about you, such as a timetable or an offer letter, and skips memes and screenshots. It can also make a picture, or edit one you sent, up to 5 a day.
 
+**You choose its model family.** In Settings, pick the family behind Tibo's replies and check-ins: Gemini, Claude, GPT, Muse or Thinking Machines. For now only the Gemini Model Family (Gemini 4 Hydrogen) is open, and it's the default. Each family costs the same messages. Pictures come from Meta's Muse Image, and Tibo's background work runs on Gemini 3.5 Flash-Lite.
+
 **You can see what it's doing.** In the Inbox, Tibo's side panel shows what it's doing right now, the photos and files from your chat, its memories, and a full log of everything it did.
 
 ## Friends, sharing and privacy
@@ -94,7 +96,7 @@ It runs on Cloudflare, built with [Alchemy](https://alchemy.run) and [Effect](ht
 - **TanStack Start** (React, Tailwind, shadcn/ui): the website, the only public Worker.
 - **Effect RPC** + **Better Auth** (Google sign-in, a username chosen at `/onboarding`): the private `ApiWorker`.
 - **Drizzle + Neon Postgres** over Hyperdrive: every user's data. Migrations are generated on dev and deploy.
-- **Agents SDK** Durable Objects: `TiboAgent` (one per user: thread, memory, check-ins) and `AskAgent` (one per Ask-page visitor), on Meta Muse Spark through AI Gateway (BYOK), with Vectorize for memory.
+- **Agents SDK** Durable Objects: `TiboAgent` (one per user: thread, memory, check-ins) and `AskAgent` (one per Ask-page visitor), on each user's model family (Gemini today; Claude, GPT, Muse and Thinking Machines wired but off), all through AI Gateway (`api/src/models.ts`; which families are open and the default live in `api/src/domain/core/ai-models.ts`), with Vectorize for memory.
 - **Atom RPC**: reactive queries and mutations in the browser.
 
 How it's built in detail, including the data model, privacy rules, Tibo's internals and every rate limit, is in [notes/architecture.md](notes/architecture.md).
@@ -107,7 +109,7 @@ Browser ── /rpc, /api/auth/*, pages ──▶ Website (web/) ── env.API 
    └── /agents/* (WebSocket, HTTP) ──────▶│ env.AGENT                 session-sweep cron)             │
                                           ▼                                                           │
                                      AgentWorker ── env.DOMAIN ──▶ DomainWorker (Worker RPC only) ────┘
-                                      ├─ TiboAgent DO per user ── AI Gateway (Muse Spark), Vectorize
+                                      ├─ TiboAgent DO per user ── AI Gateway (Gemini; Muse for pictures), Vectorize
                                       └─ AskAgent DO per visitor (walled off: two domain calls only)
 ```
 
@@ -168,7 +170,7 @@ Deploy `api` first; destroy in reverse order. A commented `Neon.Connect` alterna
 
 1. `api/.env.<stage>`: the Google client's id and secret, and `AUTH_BASE_URL`, the stage's website origin. With a custom domain (the plan: `dueboard.com`) it's known up front. On a workers.dev URL it isn't known before the first deploy, so the first `api` deploy uses a stand-in https origin; deploy `web`, set `AUTH_BASE_URL` to the `websiteUrl` it printed, and deploy `api` again (this also points the Turnstile widget at the real hostname).
 2. Google Cloud console: add `<websiteUrl>/api/auth/callback/google` to the OAuth client's redirect URIs.
-3. Cloudflare dashboard → AI → AI Gateway → the stage's gateway (the `aiGatewayId` output) → Provider Keys: add the Meta key with the `default` alias. The gateway requires authentication, and every call sends `cf-aig-no-wholesale`, so nothing falls back to Unified Billing.
+3. Cloudflare dashboard → AI → AI Gateway → the stage's gateway (the `aiGatewayId` output) → Provider Keys: add the Google AI Studio key (Tibo's replies and background work) and the Meta key (pictures), each with the `default` alias, plus the key of any other family you turn on. The gateway requires authentication, and calls go to each provider's own endpoint (Muse with `cf-aig-no-wholesale`), so nothing falls back to Unified Billing.
 4. Optional: `AI_MONTHLY_MESSAGE_QUOTA` in the env file (default 150).
 
 ### Dependencies

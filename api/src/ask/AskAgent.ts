@@ -10,7 +10,7 @@ import {
   ASK_VISITOR_IDLE_MS,
 } from "../domain/ask/ask-constants.ts";
 import type { AskPort } from "../domain-client.ts";
-import { logMuseUsage, museOptions, museSpark } from "../muse.ts";
+import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions } from "../models.ts";
 import { askMessages, askSystemPrompt } from "./prompt.ts";
 import {
   ASK_QUESTION_PATH,
@@ -128,13 +128,13 @@ export class AskAgentBase extends Agent<AskEnv> {
       try {
         const started = Date.now();
         const { text, finishReason, usage } = await generateText({
-          model: museSpark(this.env, `ask:${pair.username}`, "ask"),
+          model: languageModel(this.env, BACKGROUND_MODEL, `ask:${pair.username}`, "ask"),
           system: askSystemPrompt(prepared.owner),
           messages: askMessages(this.exchanges(), question),
-          providerOptions: museOptions("ask"),
+          providerOptions: modelOptions(BACKGROUND_MODEL, "ask"),
           abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
         });
-        logMuseUsage("ask", usage, Date.now() - started);
+        logModelUsage(BACKGROUND_MODEL, "ask", usage, Date.now() - started);
         answer = text.trim().slice(0, ASK_ANSWER_MAX_LENGTH);
         if (answer.length === 0) console.error("Ask answer was empty", finishReason);
       } catch (error) {

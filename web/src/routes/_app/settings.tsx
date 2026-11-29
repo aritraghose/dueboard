@@ -10,6 +10,10 @@ import {
   type AskQuestion,
   type AskSettings,
   type AskSettingsPatch,
+  isFamilyAvailable,
+  MODEL_FAMILIES,
+  MODEL_FAMILY_INFO,
+  type ModelFamily,
   PRIVACY,
   type Privacy,
   RELAY_POLICY,
@@ -196,15 +200,25 @@ function Choice<T extends string>({
   disabled,
 }: {
   labelledBy: string;
-  options: readonly { value: T; label: string; hint?: string; icon?: React.ComponentType<{ className?: string }> }[];
+  options: readonly {
+    value: T;
+    label: string;
+    hint?: string;
+    icon?: React.ComponentType<{ className?: string }>;
+    disabled?: boolean;
+  }[];
   value: T | undefined;
   onChange: (value: T) => void;
   disabled?: boolean;
 }) {
   const move = (from: number, step: number) => {
-    const next = options[(from + step + options.length) % options.length]!;
-    onChange(next.value);
-    document.getElementById(`${labelledBy}-${next.value}`)?.focus();
+    for (let offset = 1; offset < options.length; offset += 1) {
+      const next = options[(from + step * offset + options.length * offset) % options.length]!;
+      if (next.disabled) continue;
+      onChange(next.value);
+      document.getElementById(`${labelledBy}-${next.value}`)?.focus();
+      return;
+    }
   };
   return (
     <div role="radiogroup" aria-labelledby={labelledBy} className="flex w-full flex-col gap-1.5">
@@ -219,7 +233,7 @@ function Choice<T extends string>({
             role="radio"
             aria-checked={checked}
             tabIndex={checked || (value === undefined && index === 0) ? 0 : -1}
-            disabled={disabled}
+            disabled={disabled || option.disabled}
             onClick={() => !checked && onChange(option.value)}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -363,15 +377,42 @@ const RELAY_OPTIONS: readonly { value: RelayPolicy; label: string; hint: string 
   }[value],
 }));
 
+const MODEL_FAMILY_OPTIONS: readonly { value: ModelFamily; label: string; hint: string; disabled: boolean }[] =
+  MODEL_FAMILIES.map((value) => ({
+    value,
+    label: MODEL_FAMILY_INFO[value].label,
+    hint: isFamilyAvailable(value) ? MODEL_FAMILY_INFO[value].modelLabel : "Not available yet.",
+    disabled: !isFamilyAvailable(value),
+  }));
+
 function Tibo() {
   const settings = useBootstrap()?.settings;
   const { save } = useSaveSetting();
   const [policy, setPolicy] = useState<RelayPolicy | null>(null);
+  const [family, setFamily] = useState<ModelFamily | null>(null);
 
   return (
     <div className="flex flex-col gap-5">
       <Panel>
         <AiUsageRow />
+      </Panel>
+      <Panel>
+        <Row
+          id="tibo-model-family"
+          title="Tibo's Model Family"
+          description="The models behind Tibo's replies and check-ins, from your next message on. Every family costs the same messages."
+        >
+          <Choice
+            labelledBy="tibo-model-family"
+            options={MODEL_FAMILY_OPTIONS}
+            value={family ?? settings?.tiboModelFamily}
+            disabled={!settings}
+            onChange={(value) => {
+              setFamily(value);
+              void save({ tiboModelFamily: value }, "Tibo's model family").then(() => setFamily(null));
+            }}
+          />
+        </Row>
       </Panel>
       <Panel>
         <Row

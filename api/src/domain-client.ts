@@ -2,7 +2,7 @@ import type { AskPrepared } from "./domain/ask/ask.ts";
 import type { AiUsageReason } from "./domain/model.ts";
 import type { RelayStatus } from "./domain/relays/relay-constants.ts";
 import type { RelayJson, RelaySyncJson } from "./domain/relays/relays.ts";
-import type { TiboEventJson, TiboProactiveContext } from "./domain/tibo/tibo.ts";
+import type { TiboEventJson, TiboProactiveContext, TiboProfile } from "./domain/tibo/tibo.ts";
 
 export type { AskOwnerContext, AskPrepared } from "./domain/ask/ask.ts";
 export type { RelayJson, RelayPersonJson, RelaySyncJson } from "./domain/relays/relays.ts";
@@ -98,7 +98,7 @@ export interface DomainBinding {
   relayList(actorId: string): Promise<DomainResult>;
   relayExpireNow(actorId: string, relayId: string): Promise<DomainResult>;
   relaySweep(): Promise<{ relays: RelaySyncJson[] }>;
-  tiboProfile(userId: string): Promise<{ firstName: string; timeZone: string }>;
+  tiboProfile(userId: string): Promise<TiboProfile>;
   tiboProactive(userId: string): Promise<TiboProactiveContext>;
   pendingTiboEvents(): Promise<{ events: TiboEventJson[] }>;
   tiboEventsDone(ids: readonly string[]): Promise<{ ok: true }>;

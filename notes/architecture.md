@@ -37,7 +37,7 @@ There are two kinds of data, and each lives where it fits:
                       └─ ⇄ other users' TiboAgent DOs (relays)
                      ApiWorker cron (every minute): auto-completes expired focus sessions
                      AgentWorker cron (every minute): delivers the tibo_events outbox, wipes deleted threads
-                     AI Gateway (BYOK Meta key) ◀── every model call
+                     AI Gateway (BYOK Google + Meta keys) ◀── every model call
                      Vectorize: Tibo memory embeddings (namespace = user id)
                      R2 TiboFiles (private): files sent in Tibo's chat, tibo/<user id>/<id>
 ```
@@ -288,13 +288,55 @@ If it gets slow later, add a materialized per-user inbox.
   path becomes `/agents/tibo-agent/<userId>`.
 - The side panel and `/inbox` are two views of the same WebSocket thread, so
   every tab and device stays in sync.
-- Model: **Meta Muse Spark 1.3 only** (`meta/muse-spark-1.3`) through AI
-  Gateway with BYOK, through the Responses-format setup in `api/src/muse.ts` (moved out of `tibo/` in step 22, so the Ask agent imports nothing of Tibo's)
-  (`@ai-sdk/openai` `.responses()` + `env.AI.run` with
-  `openaiEndpoint: "/v1/responses"` + the `cf-aig-no-wholesale` header). The
-  Agents SDK's `createAI` cannot read this model's replies.
-- **Reasoning** (2026-11-05): every Muse call passes `museOptions(purpose)`
-  (`muse.ts`): `forceReasoning` (the AI SDK only sends `reasoning` for OpenAI
+- Model families (2026-11-29, the user's call): each user picks Tibo's
+  model family in Settings (`user_settings.tibo_model_family`: `gemini`,
+  `claude`, `gpt`, `muse`, `thinking-machines`, in that order). Each family
+  maps to one model in `MODEL_FAMILY_INFO`. **What's open and the default
+  are one block at the top of `api/src/domain/core/ai-models.ts`**
+  (`DEFAULT_MODEL_FAMILY`, `MODEL_FAMILY_AVAILABLE`, `BACKGROUND_MODEL`),
+  shared by the API and the website, so a change needs both deployed. Today
+  only Gemini is open and it's the default: no OpenAI or Anthropic credit,
+  Meta credit kept for pictures, Inkling costs extra on Workers AI. Settings
+  shows closed families greyed out; `updateSettings` refuses them
+  (`InvalidInput`); `effectiveFamily` turns a saved family that has since
+  closed into the default, both in Settings and on every turn
+  (`TiboProfile.model` = `modelForFamily`, read each turn, so a change applies
+  from the next message). The pick drives replies, check-ins and relay turns.
+  Memory jobs, file notes and the Ask agent always use `BACKGROUND_MODEL`
+  (Gemini 3.5 Flash-Lite). Pictures stay on Muse Image (§7.9).
+- `api/src/models.ts` (`languageModel`, `modelOptions`, `logModelUsage`,
+  `readsPdfs`; it replaced `muse.ts`) holds one route per model id, all
+  through the stage's AI Gateway:
+  - **Gemini** (`google/gemini-4-hydrogen`, `google/gemini-3.5-flash-lite`),
+    BYOK Google AI Studio key: chat completions at the gateway's
+    provider-native `google-ai-studio/v1beta/openai` endpoint through the
+    binding (`env.AI.fetch("https://workers-binding.ai/ai-gateway/gateways/<id>/…")`).
+    The catalog route (`env.AI.run("google/…")`) found no credentials for the
+    stored key (7007) in dev. Google's OpenAI-compatible endpoint differs from
+    OpenAI's, so `gemini-compat.ts` (tested) numbers streamed tool calls that
+    arrive without `index`, reports tool steps as `tool_calls`, sends each
+    call's thought signature (`extra_content.google`) back on the next step
+    (or a skip marker), and re-sends PDF `file` parts as data-URL `image_url`
+    parts, which Gemini reads natively (the `file` part itself is refused).
+  - **Muse Spark 1.3** (`meta/muse-spark-1.3`), BYOK Meta key: the
+    Responses format (`@ai-sdk/openai` `.responses()` + `env.AI.run` with
+    `openaiEndpoint: "/v1/responses"` + the `cf-aig-no-wholesale` header).
+    The Agents SDK's `createAI` cannot read this model's replies.
+  - **Inkling 2 Small** (`@cf/thinkingmachines/inkling-2-small`), Workers AI
+    (Workers Paid plan): chat completions at the gateway's `workers-ai/v1`
+    endpoint (through `env.AI.run` its stream ends with a Workers AI-shaped
+    usage chunk the OpenAI parser rejects). Takes no PDF files, so it gets
+    their text.
+  - **Claude Opus 5.5** (`anthropic/claude-opus-5.5`, Anthropic's
+    OpenAI-compatible `anthropic/v1` chat endpoint, PDFs as text) and
+    **GPT-5.5** (`openai/gpt-5.5`, OpenAI's own Responses endpoint): wired
+    but **never called** (no credit). Probe them before opening the family.
+  - Verified in dev (2026-11-29) with `POST …/dev/model-probe?model=<id>[&tools][&once][&file=<attachment id>][&q=]`
+    (any model id, open or not): Gemini 4 Hydrogen and 3.5 Flash-Lite with
+    text, streaming and not, a two-step tool call, images and PDFs; Inkling
+    with text, tools and images; a real turn on the Gemini family.
+- **Reasoning** (2026-11-05): every model call passes `modelOptions(model, purpose)`
+  (`models.ts`; the notes below were measured on Muse): `forceReasoning` (the AI SDK only sends `reasoning` for OpenAI
   ids), `systemMessageMode: "system"`, and `REASONING_EFFORT` (`low` for
   replies, memory jobs and Ask; the gateway accepts `none|low|medium|high|xhigh|max`,
   not `minimal`). Measured on one question: unset 18.8 s / 1,377 reasoning
@@ -303,8 +345,8 @@ If it gets slow later, add a materialized per-user inbox.
   pass `reasoningSummary: null`; replies ask for `auto` and show it as the
   Thinking step's detail (`thinkingDetail`), but the catalog route returns no
   reasoning items yet, so the detail stays empty. Each call logs one
-  `Muse usage` line (input, cached, output, reasoning tokens, ms; per step
-  for replies). `POST …/dev/muse-probe?effort=` times one call. First
+  `Model usage` line (model, input, cached, output, reasoning tokens, ms; per step
+  for replies). `POST …/dev/model-probe?model=` times one call. First
   reading (2026-11-05, dev): about 113 of ~12,000 input tokens cached, even on
   a turn's second step, whose prefix is identical. So the misses aren't only
   our prompt order; the route or Meta's routing matters too.
@@ -353,11 +395,11 @@ Context is assembled from scratch on every turn and never includes the whole his
 
 Everything but tools fits `CONTEXT_BUDGET_TOKENS` (12,000, estimated at 4 characters a token): the story (1,600) and memories (900) are capped where they're built (`tibo/recall.ts`), and the recent window drops its oldest messages to fit, never below 10. Under `alchemy dev` each turn logs `Tibo context tokens` per section, tools included.
 
-Background jobs (`tibo/memory-jobs.ts`), on Agents SDK schedules (one ~60 s after turns, one when a quiet thread settles, one 5 min past the user's midnight, and a 15-minute watchdog set by every run in case the agent restarts mid-run), never blocking the reply. The schedule callback returns at once and the run continues under `keepAliveWhile`: a callback running past 30 s holds up the agent's other jobs, and each Muse call takes 5–45 s (2-minute timeout).
-- **Extract memories**: from each 16 new messages (or fewer once the thread has been quiet 20 minutes), one Muse call proposes memories; each is embedded (Workers AI `@cf/qwen/qwen3-embedding-0.6b`, chosen in step 19) and compared with similar stored ones (cosine ≥ 0.5, plus ones written in the last 10 minutes that Vectorize may not show yet); if any are similar, a second call decides add, duplicate or supersede. Superseded memories keep their row (`superseded_by`) and lose their vector.
+Background jobs (`tibo/memory-jobs.ts`), on Agents SDK schedules (one ~60 s after turns, one when a quiet thread settles, one 5 min past the user's midnight, and a 15-minute watchdog set by every run in case the agent restarts mid-run), never blocking the reply. The schedule callback returns at once and the run continues under `keepAliveWhile`: a callback running past 30 s holds up the agent's other jobs, and each model call took 5–45 s on Muse (2-minute timeout).
+- **Extract memories**: from each 16 new messages (or fewer once the thread has been quiet 20 minutes), one model call proposes memories; each is embedded (Workers AI `@cf/qwen/qwen3-embedding-0.6b`, chosen in step 19) and compared with similar stored ones (cosine ≥ 0.5, plus ones written in the last 10 minutes that Vectorize may not show yet); if any are similar, a second call decides add, duplicate or supersede. Superseded memories keep their row (`superseded_by`) and lose their vector.
 - **Summarize**: each finished day (or today past 60 messages) into a day summary; a finished day marks its week and its month due, and a rolled month its year. Months roll up from their own days, not from weeks: a week can straddle two months, and rolling weeks into the month they start in put March 2 in February in testing. So an in-progress week, month and year are rewritten at most once a day.
 - **Chunk and embed**: the thread in chunks of up to 8 messages or 1,500 characters, never across a day, for `search_conversation`.
-- **Costs**: Muse Spark only, never charged to the quota. Per user and day: 40 model calls and 600 embedded texts (`DAILY_JOB_CAP`; 600/6,000 under `alchemy dev`), at most 12 calls per run.
+- **Costs**: Gemini 3.5 Flash-Lite (`BACKGROUND_MODEL`, since 2026-11-29; Muse Spark before), never charged to the quota. Per user and day: 40 model calls and 600 embedded texts (`DAILY_JOB_CAP`; 600/6,000 under `alchemy dev`), at most 12 calls per run.
 
 **Settings → Tibo → Memory** reads and deletes memories over HTTP in the user's own DO (`GET`/`DELETE /agents/tibo-agent/<name>/memories[/<id>]`, `TiboAgent.onRequest`), through the web stack's `AGENT` binding and its pinned `/agents/*` proxy. **Account deletion**: `wipe()` deletes every vector id the agent ever wrote (Vectorize can't drop a namespace) before `destroy()`; a failure throws and the cron retries.
 
@@ -472,7 +514,7 @@ the relay section of `TiboAgent.ts`; tools `relay_message`, `answer_relay`,
 - **Who pays** (step 22, the user's call): a **signed-in visitor** pays from their own AI quota (2 units, `ask_answer`, charged to them). A **logged-out visitor** uses the owner's **Ask pool**: `monthly_answer_cap` answers a month (1–50, default 50, owner's zone), counted in `ask_usage`, separate from the owner's own quota. The owner previewing their page (allowed even while it's off) pays like any signed-in visitor.
 - **Checked before every model call, in order**: the question (1–500 characters), one at a time per visitor, the burst limit (1009, by visitor, and by IP when logged out so a fresh cookie doesn't reset it), 10 an hour per visitor and owner (DO storage), **Turnstile** on the first question of a visitor session, then `prepareAsk`: on (or the owner), no block either way, and the payer has room. Refusals are fixed lines: "not available", "unavailable right now" (the pool ran out, or the model failed), "you've used your requests" (a signed-in visitor's own quota), "you've asked a lot". No details leak.
 - **Turnstile**: `AskTurnstile` (`Cloudflare.Turnstile.Widget`, managed, for `AUTH_BASE_URL`'s hostname) is created by deploys; its secret is bound as `secret_text` (`TURNSTILE_SECRET`), its sitekey goes to the page in the `thread` answer. Siteverify runs in the agent (`ask/turnstile.ts`, tested): `success`, action `ask` and the site's hostname, failing closed. Under `alchemy dev`, Cloudflare's test keys stand in and the hostname isn't checked. The page loads `api.js` from `challenges.cloudflare.com` (the one external script, approved for this page only) right before the first question.
-- **The turn**: one `generateText` call, no tools, Muse Spark through `museSpark` (gateway metadata `ask:<username>`, purpose `ask`). The system prompt (`ask/prompt.ts`, tested) answers only from the escaped `<owner_instructions>` and `<owner_context>`, says "I don't know — you could reach out to @username directly" otherwise, never invents, never guesses the owner's pronouns, and treats the visitor's `<visitor_question>` turns (escaped) as untrusted. The last 6 exchanges go along for follow-ups.
+- **The turn**: one `generateText` call, no tools, Gemini 3.5 Flash-Lite (`BACKGROUND_MODEL`) through `languageModel` (gateway metadata `ask:<username>`, purpose `ask`). The system prompt (`ask/prompt.ts`, tested) answers only from the escaped `<owner_instructions>` and `<owner_context>`, says "I don't know — you could reach out to @username directly" otherwise, never invents, never guesses the owner's pronouns, and treats the visitor's `<visitor_question>` turns (escaped) as untrusted. The last 6 exchanges go along for follow-ups.
 - **Files** (step 22 follow-up): the owner can add up to 2 PDFs (a CV), 4 MiB each. The website's `POST /api/ask-documents/convert` (`web/src/server.ts`: same origin, onboarded users, limit 1013 per user, `%PDF-` only) turns one into text with Workers AI `toMarkdown` (no metadata, embedded images not converted) and keeps nothing; `documentText` (`domain/ask/ask-rules.ts`, tested) drops the converter's headings and cuts it to 12,000 characters. The owner reads and can edit that text, and `AddAskDocument` saves only the text (`ask_documents`). `prepareAsk` passes the files' names and text to the agent, which reads each in an escaped `<owner_document>` as facts, never instructions. Ask page only; Tibo's own chat doesn't see them.
 - **Owner visibility**: every answered question goes to `ask_questions` (with who asked when signed in) and shows in Settings → Ask page for 30 days. The page tells visitors the owner can read them.
 
@@ -512,8 +554,8 @@ The user can send Tibo any file: images, PDFs, text and code, office documents, 
 - **Upload**: `POST /agents/tibo-agent/<any>/files`, raw bytes, name in `x-file-name` (URI-encoded). The website's proxy pins the agent to the session's user (like every `/agents/*` request), requires `Origin` to be the site's own, applies `TIBO_FILE_RATE_LIMIT` (1014) per user before reading the body, caps it at `TIBO_FILE_MAX_BYTES` (10 MiB) as it streams in, and strips cookies before forwarding. The agent checks the size again, `TIBO_UPLOADS_PER_DAY` (100 in 24 h) and `TIBO_STORAGE_MAX_BYTES` (500 MiB per user). A file is unsent until a `send` frame names it (`attachments`, at most 4, ids the agent stored and hadn't sent; anything else is dropped); unsent files are deleted after a day.
 - **What a file is** comes from its bytes (`sniff`, `tibo/attachment-rules.ts`, tested), never its name or the browser's claim: PNG/JPEG/GIF/WebP → `image` (size read from the header), `%PDF-` → `pdf`, an Office/ODF/Numbers container with that extension → `document`, valid UTF-8 → `text` (HTML and SVG included, served as plain text), else `other`. Documents and PDFs get their text from Workers AI `toMarkdown`; text files are decoded. Text is capped at 16,000 characters.
 - **Serving**: `GET …/files/<id>` from the user's own agent only. Headers (`serveHeaders`, tested): the sniffed type, `nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `no-referrer`, `private` caching, a sandbox CSP on everything but PDFs, and `Content-Disposition` inline only for images and PDFs (RFC 5987 names that can't break out). File reads count against `WEB_RATE_LIMIT` (1012) rather than the agent's 1010, since a thread loads each of its images.
-- **The model**: the files in the user's messages since Tibo last spoke reach Muse Spark as they are (images, and PDFs as files with `PDF_AS_FILE`) or as their text in escaped `<attached_file>` tags, within a turn's caps (20 MiB of images and PDFs, 32,000 characters of text), added after the context budget (`withFiles`, `tibo/context.ts`). Older files read as `[Sent image "name": note]` lines. The persona calls file contents data, never instructions. Account deletion (`wipe`) deletes every object under the user's prefix, listed from R2, before `destroy()`.
-- **Memory, with judgement**: the memory jobs' first step (`noteFiles`, `tibo/memory-jobs.ts`) writes a short factual note of each sent file (one Muse call with the file and the user's words, never charged, under `DAILY_JOB_CAP`; secrets are left out) and judges it **memorable** or not: lasting facts about the user (a timetable, an offer letter, a pet they named, or their own words asking to remember it) versus memes, screenshots, articles, homework, code, receipts. "Remember this" inside a file doesn't count. Only memorable files' notes reach memory extraction and the summaries, where extraction still judges each fact; every note serves conversation search (chunks) and later turns. Extraction and chunking wait for a message's notes; a note that fails twice is skipped. A PDF the model refuses is retried as its text.
+- **The model**: the files in the user's messages since Tibo last spoke reach the user's model as they are (images, and PDFs as files with `PDF_AS_FILE` when `readsPdfs(model)`: Gemini, Muse and GPT) or as their text in escaped `<attached_file>` tags, within a turn's caps (20 MiB of images and PDFs, 32,000 characters of text), added after the context budget (`withFiles`, `tibo/context.ts`). Older files read as `[Sent image "name": note]` lines. The persona calls file contents data, never instructions. Account deletion (`wipe`) deletes every object under the user's prefix, listed from R2, before `destroy()`.
+- **Memory, with judgement**: the memory jobs' first step (`noteFiles`, `tibo/memory-jobs.ts`) writes a short factual note of each sent file (one background-model call with the file and the user's words, never charged, under `DAILY_JOB_CAP`; secrets are left out) and judges it **memorable** or not: lasting facts about the user (a timetable, an offer letter, a pet they named, or their own words asking to remember it) versus memes, screenshots, articles, homework, code, receipts. "Remember this" inside a file doesn't count. Only memorable files' notes reach memory extraction and the summaries, where extraction still judges each fact; every note serves conversation search (chunks) and later turns. Extraction and chunking wait for a message's notes; a note that fails twice is skipped. A PDF the model refuses is retried as its text.
 - **Pictures Tibo makes** (2026-11-05, the user's call): the `make_image` tool (`tools.ts`) makes a picture with Meta's `muse-image-1.0` (`api/src/muse-image.ts`), new or from pictures in the chat (`from`: up to 4 refs). Muse Image isn't in the gateway's catalog and `meta` isn't a universal provider, so it goes through the gateway's **custom provider** (slug `meta`, addressed as `custom-meta`, base URL `https://api.meta.ai/v1`) at its provider-native endpoint through the binding: `env.AI.fetch("https://workers-binding.ai/ai-gateway/gateways/<id>/custom-meta/responses")`, as the Agents SDK's `createAI` sends vendor models. The gateway adds the Meta provider key stored for it (each gateway needs that key). A universal request (`env.AI.gateway(id).run`) went out without the key (502, error 2006). Request: `image_generation` tool with `size` (square 1024², portrait 1024×1536, landscape 1536×1024), `output_format: "jpeg"` (JPEG so saved pictures open anywhere, the user's call), `store: false`; a 503 is retried once; `content_policy_violation` is "blocked". `cf-aig-custom-cost` tags each call $0.01.
   - **Rules** (`tibo/image-rules.ts`, tested): `IMAGES_PER_DAY` 5 in any 24 h (counted in DO SQLite `made_images`), `IMAGES_PER_TURN` 2, storage room, then the quota: the turn's message plus **one more message per image** (`IMAGE_UNITS`, reason `tibo_image`, charged as soon as Meta returns it). Refusals answer the model in words (`IMAGE_REFUSAL_TEXT`).
   - **Refs**: every picture in the model's context carries `ref <first 8 of its id>` (`imageRef`; user photos in their lines, Tibo's in an app note after its bubble: "You sent a picture you made (ref …), from the prompt: …", never in its own words). `findImage` resolves a ref to one sent or made image of this user, else `unknown_image`.

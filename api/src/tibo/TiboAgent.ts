@@ -1,8 +1,10 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import { Agent, type Connection, type ConnectionContext, getAgentByName, type WSMessage } from "agents";
-import { asSchema, generateText, isStepCount, streamText, type ToolSet } from "ai";
+import { asSchema, generateText, isStepCount, streamText, type ToolSet, tool } from "ai";
+import { z } from "zod";
 import type { AgentEnv } from "../AgentWorker.ts";
+import { AI_MODELS, modelForFamily } from "../domain/core/ai-models.ts";
 import { RELAY_UNITS_PER_SIDE } from "../domain/relays/relay-constants.ts";
 import { AI_UNITS_PER_MESSAGE } from "../domain/usage/usage-constants.ts";
 import {
@@ -14,7 +16,7 @@ import {
   usageClient,
 } from "../domain-client.ts";
 import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
-import { logMuseUsage, MODEL, museOptions, museSpark } from "../muse.ts";
+import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
 import { MAX_TOOL_STEPS, type PendingAction, PendingActions, receiptFor, TurnLedger } from "./actions.ts";
 import { type Activity, ActivityLog } from "./activity.ts";
@@ -462,13 +464,13 @@ export class TiboAgent extends Agent<AgentEnv> {
           role: message.role,
           body: message.body,
           createdAt: message.createdAt,
-          ...(message.role === "tibo" ? { turnId: message.turnId, meta: { model: MODEL } } : {}),
+          ...(message.role === "tibo" ? { turnId: message.turnId, meta: { model: modelForFamily(null) } } : {}),
         });
       }
       await this.scheduleMemoryJobs(1, "dev");
       return Response.json({ inserted: seeded.length });
     }
-    if (action === "muse-probe" && request.method === "POST") return this.devMuseProbe(request);
+    if (action === "model-probe" && request.method === "POST") return this.devModelProbe(request);
     if (action === "image" && request.method === "POST") return this.devImage(request);
     if (action === "check-in" && request.method === "POST") return this.devCheckIn(request);
     if (action === "check-ins" && request.method === "GET") return this.devCheckIns();
@@ -509,46 +511,99 @@ export class TiboAgent extends Agent<AgentEnv> {
     return new Response("Not found", { status: 404 });
   }
 
-  private async devMuseProbe(request: Request): Promise<Response> {
+  private async devModelProbe(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    const effort = url.searchParams.get("effort") ?? "default";
+    const picked = url.searchParams.get("model") ?? modelForFamily(null);
+    if (!(AI_MODELS as readonly string[]).includes(picked)) {
+      return Response.json({ error: `model is one of ${AI_MODELS.join(", ")}` }, { status: 400 });
+    }
+    const model = picked as AiModel;
     const question =
       url.searchParams.get("q") ??
       "what should I focus on this afternoon? I have a report due friday and haven't gone to the gym in a week";
+    const fileId = url.searchParams.get("file");
+    const stored = fileId ? this.files.get(fileId) : null;
+    const bytes = fileId ? await this.files.bytes(fileId) : null;
+    if (fileId && (!stored || !bytes)) return Response.json({ error: "No such file" }, { status: 404 });
+    const toolCalls: unknown[] = [];
+    const tools: ToolSet = url.searchParams.has("tools")
+      ? {
+          current_time: tool({
+            description: "Returns the current time as an ISO string. Call it before answering anything about time.",
+            inputSchema: z.object({}),
+            execute: async () => new Date().toISOString(),
+          }),
+        }
+      : {};
     const started = Date.now();
-    const result = await generateText({
-      model: museSpark(this.env, this.name),
-      system: PERSONA,
-      prompt: question,
-      providerOptions:
-        effort === "default"
-          ? {}
-          : {
-              openai: {
-                forceReasoning: true,
-                systemMessageMode: "system",
-                reasoningEffort: effort,
-                reasoningSummary: url.searchParams.has("summary") ? "auto" : null,
-              },
-            },
-      abortSignal: AbortSignal.timeout(120_000),
-    }).catch((error: unknown) => error as Error & { responseBody?: string; requestBodyValues?: unknown });
-    if (result instanceof Error) {
+    let firstTextMs: number | null = null;
+    let text = "";
+    let reasoning = "";
+    const steps: unknown[] = [];
+    try {
+      if (url.searchParams.has("once")) {
+        const once = await generateText({
+          model: languageModel(this.env, model, this.name, "memory"),
+          system: "Answer in one short sentence.",
+          prompt: question,
+          providerOptions: modelOptions(model, "memory"),
+          abortSignal: AbortSignal.timeout(120_000),
+        });
+        return Response.json({ model, ms: Date.now() - started, usage: once.usage, text: once.text });
+      }
+      const result = streamText({
+        model: languageModel(this.env, model, this.name),
+        system: PERSONA,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: question },
+              ...(stored && bytes
+                ? [
+                    {
+                      type: "file" as const,
+                      data: bytes,
+                      mediaType: stored.attachment.mediaType,
+                      filename: stored.attachment.name,
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
+        tools,
+        stopWhen: isStepCount(4),
+        providerOptions: modelOptions(model, "reply"),
+        abortSignal: AbortSignal.timeout(120_000),
+      });
+      for await (const part of result.fullStream) {
+        if (part.type === "error") throw part.error;
+        if (part.type === "text-delta") {
+          firstTextMs ??= Date.now() - started;
+          text += part.text;
+        }
+        if (part.type === "reasoning-delta") reasoning += part.text;
+        if (part.type === "tool-call") toolCalls.push({ name: part.toolName, input: part.input });
+        if (part.type === "finish-step") steps.push({ finishReason: part.finishReason, usage: part.usage });
+      }
+      return Response.json({
+        model,
+        ms: Date.now() - started,
+        firstTextMs,
+        steps,
+        toolCalls,
+        reasoning: reasoning || null,
+        text,
+        warnings: await result.warnings,
+      });
+    } catch (error) {
+      const failure = error as Error & { responseBody?: string; requestBodyValues?: unknown };
       return Response.json(
-        { effort, error: result.message, responseBody: result.responseBody, request: result.requestBodyValues },
+        { model, error: failure.message, responseBody: failure.responseBody, steps, toolCalls, text },
         { status: 502 },
       );
     }
-    const raw = result.response.body as { output?: { type: string; summary?: unknown }[] } | undefined;
-    return Response.json({
-      effort,
-      ms: Date.now() - started,
-      usage: result.usage,
-      reasoning: result.reasoningText ?? null,
-      reasoningItems: raw?.output?.filter((item) => item.type === "reasoning") ?? null,
-      text: result.text,
-      warnings: result.warnings,
-    });
   }
 
   private async devImage(request: Request): Promise<Response> {
@@ -911,7 +966,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         recent: this.thread.latest(RECENT_WINDOW).messages,
         sections,
       });
-      await this.reply(turnId, turnContext, null, {}, new TurnLedger(), act);
+      await this.reply(turnId, context.model, turnContext, null, {}, new TurnLedger(), act);
       act.end();
       this.proactive.finish(trigger.id, "sent", turnId);
       const after = await usageClient(this.env.DOMAIN)
@@ -1116,7 +1171,10 @@ export class TiboAgent extends Agent<AgentEnv> {
         sections: [snapshot, story, remembered].filter((section): section is ContextSection => section !== null),
         fileNote: (id) => this.files.notes([id]).get(id)?.note ?? null,
       });
-      const context = { ...built, messages: withFiles(built.messages, await this.newFiles(recent, act)) };
+      const context = {
+        ...built,
+        messages: withFiles(built.messages, await this.newFiles(recent, profile.model, act)),
+      };
 
       const pending = this.actions.current(now.getTime());
       const confirmable = pending !== null && this.thread.lastUserSeq() > pending.afterSeq;
@@ -1140,7 +1198,15 @@ export class TiboAgent extends Agent<AgentEnv> {
       });
       if (this.dev) void this.logContextSizes(context, tools);
 
-      const answered = await this.reply(turnId, context, latestUserMessage?.id ?? null, tools, ledger, act);
+      const answered = await this.reply(
+        turnId,
+        profile.model,
+        context,
+        latestUserMessage?.id ?? null,
+        tools,
+        ledger,
+        act,
+      );
 
       if (answered) {
         const after = await usage.record(userId, AI_UNITS_PER_MESSAGE, "tibo_reply", turnId).catch((error: unknown) => {
@@ -1162,6 +1228,7 @@ export class TiboAgent extends Agent<AgentEnv> {
 
   private async reply(
     turnId: string,
+    model: AiModel,
     context: TurnContext,
     reactTo: string | null,
     tools: ToolSet,
@@ -1202,12 +1269,12 @@ export class TiboAgent extends Agent<AgentEnv> {
     };
 
     const result = streamText({
-      model: museSpark(this.env, this.name),
+      model: languageModel(this.env, model, this.name),
       system: context.system,
       messages: context.messages,
       tools,
       stopWhen: isStepCount(MAX_TOOL_STEPS),
-      providerOptions: museOptions("reply", { summary: act !== undefined }),
+      providerOptions: modelOptions(model, "reply", { summary: act !== undefined }),
     });
     let capped = false;
     let step = 0;
@@ -1252,7 +1319,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           takeReaction();
         }
         if (part.type === "finish-step") {
-          logMuseUsage("reply", part.usage, Date.now() - stepStarted, step);
+          logModelUsage(model, "reply", part.usage, Date.now() - stepStarted, step);
           for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) bubbles.put(bubble);
           capped = part.finishReason === "tool-calls";
         }
@@ -1294,7 +1361,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           role: "tibo",
           body: picture ? "" : (next.value as string),
           turnId,
-          meta: { model: MODEL, ...(attachments.length > 0 ? { attachments } : {}) },
+          meta: { model, ...(attachments.length > 0 ? { attachments } : {}) },
         });
         delivered += 1;
         lastBubbleId = message.id;
@@ -1359,7 +1426,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     };
   }
 
-  private async newFiles(recent: readonly TiboMessage[], act?: Activity) {
+  private async newFiles(recent: readonly TiboMessage[], model: AiModel, act?: Activity) {
     const lastTibo = recent.findLastIndex((message) => message.role === "tibo");
     const attachments = recent
       .slice(lastTibo + 1)
@@ -1371,10 +1438,12 @@ export class TiboAgent extends Agent<AgentEnv> {
       attachments.length === 1 ? `Opening ${attachments[0]!.name}` : `Opening your ${attachments.length} files`,
     );
     try {
-      const parts = await fileContent(this.files, attachments, {
-        bytes: TURN_FILE_MAX_BYTES,
-        text: TURN_FILE_TEXT_MAX_LENGTH,
-      });
+      const parts = await fileContent(
+        this.files,
+        attachments,
+        { bytes: TURN_FILE_MAX_BYTES, text: TURN_FILE_TEXT_MAX_LENGTH },
+        !readsPdfs(model),
+      );
       step?.end();
       return parts;
     } catch (error) {
@@ -1756,7 +1825,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           recent: this.thread.latest(RELAY_TURN_WINDOW).messages,
           sections: [kind === "deliver" ? deliverySection(relay) : outcomeSection(relay)],
         });
-        answered = await this.reply(turnId, context, null, {}, new TurnLedger(), act);
+        answered = await this.reply(turnId, profile.model, context, null, {}, new TurnLedger(), act);
       } catch (error) {
         console.error("Tibo relay turn failed; sending the fixed line", relayId, error);
         await this.sayLine(fallback, turnId, { relayTurn: relayId });

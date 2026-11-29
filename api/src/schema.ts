@@ -29,6 +29,7 @@ import {
   ASK_QUESTION_MAX_LENGTH,
   ASK_SHARED_CONTEXT_MAX_LENGTH,
   CONNECTION_REQUEST_STATUS,
+  DEFAULT_MODEL_FAMILY,
   GOAL_COUNT_MAX,
   GOAL_DESCRIPTION_MAX_LENGTH,
   GOAL_LINK_AMOUNT_MAX,
@@ -44,6 +45,8 @@ import {
   HABIT_STATUS,
   HABIT_TARGET_MAX,
   HABIT_TITLE_MAX_LENGTH,
+  MODEL_FAMILIES,
+  type ModelFamily,
   NOTE_BODY_MAX_LENGTH,
   NOTIFICATION_KIND,
   PRIVACY,
@@ -116,6 +119,7 @@ export const UserSettings = pgTable(
     tiboDeadlineNudges: boolean("tibo_deadline_nudges").notNull().default(true),
     tiboHabitCheck: boolean("tibo_habit_check").notNull().default(true),
     tiboEveningTime: text("tibo_evening_time").$type<TiboEveningTime>().notNull().default(TIBO_EVENING_TIME_DEFAULT),
+    tiboModelFamily: text("tibo_model_family").$type<ModelFamily>().notNull().default(DEFAULT_MODEL_FAMILY),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -130,6 +134,10 @@ export const UserSettings = pgTable(
     check(
       "user_settings_tibo_evening_time",
       sql`${t.tiboEveningTime} in (${sql.raw(TIBO_EVENING_TIMES.map((time) => `'${time}'`).join(", "))})`,
+    ),
+    check(
+      "user_settings_tibo_model_family",
+      sql`${t.tiboModelFamily} in (${sql.raw(MODEL_FAMILIES.map((family) => `'${family}'`).join(", "))})`,
     ),
   ],
 );

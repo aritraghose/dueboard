@@ -1,6 +1,7 @@
 import { asc, eq, inArray, lt } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { TiboEvents, TiboWipes, UserSettings } from "../../schema.ts";
+import { type AiModel, modelForFamily } from "../core/ai-models.ts";
 import { AuthUsers } from "../core/auth-users.ts";
 import { Database, type Executor, newId, orDieOnDbError } from "../core/database.ts";
 import { FALLBACK_TIME_ZONE } from "../core/dates.ts";
@@ -15,6 +16,7 @@ import {
 export interface TiboProfile {
   readonly firstName: string;
   readonly timeZone: string;
+  readonly model: AiModel;
 }
 
 export const firstNameOf = (name: string | null | undefined) => name?.trim().split(/\s+/)[0] || "there";
@@ -22,7 +24,7 @@ export const firstNameOf = (name: string | null | undefined) => name?.trim().spl
 export const getTiboProfile = Effect.fn("getTiboProfile")(function* (userId: string) {
   const db = yield* Database;
   const [row] = yield* db
-    .select({ name: AuthUsers.name, timeZone: UserSettings.timeZone })
+    .select({ name: AuthUsers.name, timeZone: UserSettings.timeZone, family: UserSettings.tiboModelFamily })
     .from(AuthUsers)
     .leftJoin(UserSettings, eq(UserSettings.userId, AuthUsers.id))
     .where(eq(AuthUsers.id, userId))
@@ -30,6 +32,7 @@ export const getTiboProfile = Effect.fn("getTiboProfile")(function* (userId: str
   return {
     firstName: firstNameOf(row?.name),
     timeZone: row?.timeZone ?? FALLBACK_TIME_ZONE,
+    model: modelForFamily(row?.family),
   } satisfies TiboProfile;
 });
 
@@ -81,6 +84,7 @@ export const getTiboProactive = Effect.fn("getTiboProactive")(function* (userId:
   return {
     firstName: firstNameOf(row?.name),
     timeZone: settings?.timeZone ?? FALLBACK_TIME_ZONE,
+    model: modelForFamily(settings?.tiboModelFamily),
     proactive: {
       enabled: settings?.tiboProactive ?? false,
       morningPlan: settings?.tiboMorningPlan ?? true,

@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0f559cf4-3d04-478f-ad0e-d0df6998d0e4",
+  "prevIds": [
+    "b8ebf703-38e3-4275-9071-8a518653b210"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "user_settings",
+        "tibo_model"
+      ],
+      "writes": [
+        "s|col|public.user_settings.tibo_model",
+        "n|col|public.user_settings.tibo_model",
+        "e|col|public.user_settings.tibo_model"
+      ],
+      "reads": [
+        "n|tbl|public.user_settings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "user_settings"
+      ],
+      "writes": [
+        "s|ck|public.user_settings.user_settings_tibo_model",
+        "n|ck|public.user_settings.user_settings_tibo_model",
+        "e|ck|public.user_settings.user_settings_tibo_model",
+        "n|con|public.user_settings.user_settings_tibo_model"
+      ],
+      "reads": [
+        "n|tbl|public.user_settings",
+        "n|sch|public",
+        "n|col|public.user_settings.tibo_model"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "user_settings",
+        "name": "tibo_model",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'meta/muse-spark-1.3'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "user_settings",
+        "name": "user_settings_tibo_model",
+        "value": "\"tibo_model\" in ('meta/muse-spark-1.3', 'google/gemini-4-hydrogen', '@cf/thinkingmachines/inkling-2-small')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

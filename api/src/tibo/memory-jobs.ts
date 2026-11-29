@@ -2,7 +2,7 @@
 
 import { type FilePart, generateText, type TextPart } from "ai";
 import { z } from "zod";
-import { logMuseUsage, museOptions, museSpark } from "../muse.ts";
+import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { FILE_TEXT_MAX_LENGTH, type FileLine, TURN_FILE_MAX_BYTES } from "./attachment-rules.ts";
 import { type AttachmentStore, fileContent } from "./attachments.ts";
 import { dayIn, timeIn } from "./dates.ts";
@@ -145,13 +145,13 @@ export class MemoryJobs {
     this.calls += 1;
     const started = Date.now();
     const { text, usage } = await generateText({
-      model: museSpark(this.ctx.env, this.ctx.userId, "memory"),
+      model: languageModel(this.ctx.env, BACKGROUND_MODEL, this.ctx.userId, "memory"),
       system,
       ...(typeof prompt === "string" ? { prompt } : { messages: [{ role: "user" as const, content: prompt }] }),
-      providerOptions: museOptions("memory"),
+      providerOptions: modelOptions(BACKGROUND_MODEL, "memory"),
       abortSignal: AbortSignal.timeout(MODEL_CALL_TIMEOUT_MS),
     });
-    logMuseUsage("memory", usage, Date.now() - started);
+    logModelUsage(BACKGROUND_MODEL, "memory", usage, Date.now() - started);
     const head =
       typeof prompt === "string"
         ? prompt
@@ -211,7 +211,7 @@ export class MemoryJobs {
       try {
         text = await this.ask(noteSystem(firstName), [
           intro,
-          ...(await fileContent(files, [stored.attachment], budget())),
+          ...(await fileContent(files, [stored.attachment], budget(), !readsPdfs(BACKGROUND_MODEL))),
         ]);
       } catch (error) {
         if (stored.attachment.kind !== "pdf" || stored.text === null) {
