@@ -39,9 +39,9 @@ import {
 } from "./model.ts";
 import { decodeItemCursor, encodeItemCursor } from "./profile-rules.ts";
 
-export const focusedMinutes = sql<number | null>`(
+export const focusedMinutes = sql<number | null>`case when ${Activity.kind} = 'session_stopped' then (
   select round(sum(extract(epoch from coalesce(${FocusSessionSegments.endedAt}, now()) - ${FocusSessionSegments.startedAt})) / 60)::int
-  from ${FocusSessionSegments} where ${FocusSessionSegments.sessionId} = ${FocusSessions.id})`;
+  from ${FocusSessionSegments} where ${FocusSessionSegments.sessionId} = ${FocusSessions.id}) end`;
 
 const notCoveredCheck = sql`(${Activity.kind} <> 'habit_checked' or not exists (
   select 1 from ${Activity} c

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, lte, or, type SQL, sql } from 
 import * as Effect from "effect/Effect";
 import { Activity, type FocusSessionRow, FocusSessionSegments, FocusSessions, UserSettings } from "../../schema.ts";
 import { deleteActivityFor, recordActivity } from "../activity/activity.ts";
-import { Database, type Executor, newId, transaction } from "../core/database.ts";
+import { Database, type Executor, newId, orDieOnDbError, transaction } from "../core/database.ts";
 import { FALLBACK_TIME_ZONE, LocalDate, localDateOf, todayIn } from "../core/dates.ts";
 import { decodeInput, Id, InvalidInput } from "../core/model.ts";
 import { decodeNoteCursor, encodeNoteCursor, groupByDay } from "../notes/notes-rules.ts";
@@ -354,39 +354,50 @@ export const deleteSession = Effect.fn("deleteSession")(function* (userId: strin
   );
 });
 
+const settleExpiredIfNeeded = (db: Executor, userId: string, now: Date) =>
+  Effect.gen(function* () {
+    const [expired] = yield* db
+      .select({ id: FocusSessions.id })
+      .from(FocusSessions)
+      .where(and(eq(FocusSessions.userId, userId), eq(FocusSessions.status, "running"), lte(FocusSessions.endsAt, now)))
+      .limit(1)
+      .pipe(orDieOnDbError);
+    if (expired) {
+      yield* transaction(db, (tx) => completeExpiredSessions(tx, { userId, now }));
+    }
+  });
+
 export const getActiveSession = Effect.fn("getActiveSession")(function* (userId: string) {
   const db = yield* Database;
-  return yield* transaction(db, (tx) =>
-    Effect.gen(function* () {
-      const now = new Date();
-      yield* completeExpiredSessions(tx, { userId, now });
-      const rows = yield* tx
-        .select()
-        .from(FocusSessions)
-        .where(and(eq(FocusSessions.userId, userId), inArray(FocusSessions.status, [...ACTIVE])));
-      const [session] = yield* withSegments(tx, rows, now);
-      return session ?? null;
-    }),
-  );
+  const now = new Date();
+  const rows = yield* db
+    .select()
+    .from(FocusSessions)
+    .where(and(eq(FocusSessions.userId, userId), inArray(FocusSessions.status, [...ACTIVE])))
+    .pipe(orDieOnDbError);
+  if (rows.length === 0) return null;
+  if (rows.some((row) => row.status === "running" && row.endsAt !== null && row.endsAt <= now)) {
+    yield* transaction(db, (tx) => completeExpiredSessions(tx, { userId, now }));
+    return null;
+  }
+  const [session] = yield* withSegments(db, rows, now).pipe(orDieOnDbError);
+  return session ?? null;
 });
 
 export const listSessionsForDay = Effect.fn("listSessionsForDay")(function* (userId: string, date: LocalDate) {
   const day = yield* decodeInput(LocalDate)(date);
   const db = yield* Database;
-  return yield* transaction(db, (tx) =>
-    Effect.gen(function* () {
-      const now = new Date();
-      yield* completeExpiredSessions(tx, { userId, now });
-      const rows = yield* tx
-        .select()
-        .from(FocusSessions)
-        .where(and(eq(FocusSessions.userId, userId), eq(FocusSessions.localDate, day)))
-        .orderBy(asc(FocusSessions.startedAt), asc(FocusSessions.id));
-      const sessions = yield* withSegments(tx, rows, now);
-      const total = sessions.reduce((sum, session) => sum + session.elapsedMs, 0);
-      return new SessionsForDay({ date: day, focusedMinutes: focusedMinutes(total), sessions });
-    }),
-  );
+  const now = new Date();
+  yield* settleExpiredIfNeeded(db, userId, now);
+  const rows = yield* db
+    .select()
+    .from(FocusSessions)
+    .where(and(eq(FocusSessions.userId, userId), eq(FocusSessions.localDate, day)))
+    .orderBy(asc(FocusSessions.startedAt), asc(FocusSessions.id))
+    .pipe(orDieOnDbError);
+  const sessions = yield* withSegments(db, rows, now).pipe(orDieOnDbError);
+  const total = sessions.reduce((sum, session) => sum + session.elapsedMs, 0);
+  return new SessionsForDay({ date: day, focusedMinutes: focusedMinutes(total), sessions });
 });
 
 export const listSessions = Effect.fn("listSessions")(function* (userId: string, input: ListSessionsInput) {
@@ -411,51 +422,49 @@ export const listSessions = Effect.fn("listSessions")(function* (userId: string,
   ];
   const limit = filters.limit ?? SESSION_PAGE_SIZE_DEFAULT;
   const db = yield* Database;
-  return yield* transaction(db, (tx) =>
-    Effect.gen(function* () {
-      const now = new Date();
-      yield* completeExpiredSessions(tx, { userId, now });
-      const rows = yield* tx
-        .select()
-        .from(FocusSessions)
-        .where(and(...conditions))
-        .orderBy(desc(FocusSessions.localDate), desc(FocusSessions.startedAt), desc(FocusSessions.id))
-        .limit(limit + 1);
-      const page = rows.slice(0, limit);
-      const sessions = yield* withSegments(tx, page, now);
+  const now = new Date();
+  yield* settleExpiredIfNeeded(db, userId, now);
+  const rows = yield* db
+    .select()
+    .from(FocusSessions)
+    .where(and(...conditions))
+    .orderBy(desc(FocusSessions.localDate), desc(FocusSessions.startedAt), desc(FocusSessions.id))
+    .limit(limit + 1)
+    .pipe(orDieOnDbError);
+  const page = rows.slice(0, limit);
+  const sessions = yield* withSegments(db, page, now).pipe(orDieOnDbError);
 
-      const dates = [...new Set(page.map((row) => row.localDate))];
-      const sameDays =
-        dates.length === 0
-          ? []
-          : yield* tx
-              .select({ id: FocusSessions.id, localDate: FocusSessions.localDate })
-              .from(FocusSessions)
-              .where(and(eq(FocusSessions.userId, userId), inArray(FocusSessions.localDate, dates)));
-      const segments = yield* loadSegments(
-        tx,
-        sameDays.map((row) => row.id),
-      );
-      const totals = elapsedByDay(
-        sameDays.map((row) => ({ localDate: row.localDate, segments: segments.get(row.id) ?? [] })),
-        now,
-      );
-
-      const last = page.at(-1);
-      return new SessionPage({
-        days: groupByDay(sessions).map(
-          (day) =>
-            new SessionDay({
-              date: day.date,
-              focusedMinutes: focusedMinutes(totals.get(day.date) ?? 0),
-              sessions: day.notes,
-            }),
-        ),
-        nextCursor:
-          rows.length > limit && last
-            ? encodeNoteCursor({ localDate: last.localDate, createdAt: last.startedAt, id: last.id })
-            : null,
-      });
-    }),
+  const dates = [...new Set(page.map((row) => row.localDate))];
+  const sameDays =
+    dates.length === 0
+      ? []
+      : yield* db
+          .select({ id: FocusSessions.id, localDate: FocusSessions.localDate })
+          .from(FocusSessions)
+          .where(and(eq(FocusSessions.userId, userId), inArray(FocusSessions.localDate, dates)))
+          .pipe(orDieOnDbError);
+  const segments = yield* loadSegments(
+    db,
+    sameDays.map((row) => row.id),
+  ).pipe(orDieOnDbError);
+  const totals = elapsedByDay(
+    sameDays.map((row) => ({ localDate: row.localDate, segments: segments.get(row.id) ?? [] })),
+    now,
   );
+
+  const last = page.at(-1);
+  return new SessionPage({
+    days: groupByDay(sessions).map(
+      (day) =>
+        new SessionDay({
+          date: day.date,
+          focusedMinutes: focusedMinutes(totals.get(day.date) ?? 0),
+          sessions: day.notes,
+        }),
+    ),
+    nextCursor:
+      rows.length > limit && last
+        ? encodeNoteCursor({ localDate: last.localDate, createdAt: last.startedAt, id: last.id })
+        : null,
+  });
 });

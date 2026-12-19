@@ -1,10 +1,12 @@
-import { asc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, inArray, lt } from "drizzle-orm";
 import * as Effect from "effect/Effect";
-import { TiboEvents, TiboWipes, UserSettings } from "../../schema.ts";
+import { AiUsageTotals, TiboEvents, TiboWipes, UserSettings } from "../../schema.ts";
 import { type AiModel, modelForFamily } from "../core/ai-models.ts";
 import { AuthUsers } from "../core/auth-users.ts";
 import { Database, type Executor, newId, orDieOnDbError } from "../core/database.ts";
-import { FALLBACK_TIME_ZONE } from "../core/dates.ts";
+import { FALLBACK_TIME_ZONE, isValidTimeZone } from "../core/dates.ts";
+import { AiQuota } from "../usage/usage.ts";
+import { fits, limitFor, periodOf, toAiUsage } from "../usage/usage-rules.ts";
 import {
   TIBO_EVENING_TIME_DEFAULT,
   TIBO_MORNING_TIME_DEFAULT,
@@ -34,6 +36,40 @@ export const getTiboProfile = Effect.fn("getTiboProfile")(function* (userId: str
     timeZone: row?.timeZone ?? FALLBACK_TIME_ZONE,
     model: modelForFamily(row?.family),
   } satisfies TiboProfile;
+});
+
+export const getTiboTurnContext = Effect.fn("getTiboTurnContext")(function* (userId: string, units: number) {
+  const db = yield* Database;
+  const now = new Date();
+  const [row] = yield* db
+    .select({
+      name: AuthUsers.name,
+      timeZone: UserSettings.timeZone,
+      family: UserSettings.tiboModelFamily,
+      override: UserSettings.aiQuotaOverride,
+    })
+    .from(AuthUsers)
+    .leftJoin(UserSettings, eq(UserSettings.userId, AuthUsers.id))
+    .where(eq(AuthUsers.id, userId))
+    .pipe(orDieOnDbError);
+  const timeZone = row?.timeZone && isValidTimeZone(row.timeZone) ? row.timeZone : FALLBACK_TIME_ZONE;
+  const quota = yield* AiQuota;
+  const limit = limitFor(row?.override ?? null, quota.monthlyMessages);
+  const [total] = yield* db
+    .select({ units: AiUsageTotals.units })
+    .from(AiUsageTotals)
+    .where(and(eq(AiUsageTotals.userId, userId), eq(AiUsageTotals.period, periodOf(now, timeZone))))
+    .pipe(orDieOnDbError);
+  const used = total?.units ?? 0;
+  return {
+    allowed: fits(used, limit, units),
+    usage: toAiUsage(used, limit, now, timeZone),
+    profile: {
+      firstName: firstNameOf(row?.name),
+      timeZone: row?.timeZone ?? FALLBACK_TIME_ZONE,
+      model: modelForFamily(row?.family),
+    } satisfies TiboProfile,
+  };
 });
 
 export const queueTiboWipe = (tx: Executor, userId: string) =>

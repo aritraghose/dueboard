@@ -99,6 +99,7 @@ export interface DomainBinding {
   relayExpireNow(actorId: string, relayId: string): Promise<DomainResult>;
   relaySweep(): Promise<{ relays: RelaySyncJson[] }>;
   tiboProfile(userId: string): Promise<TiboProfile>;
+  tiboTurn(userId: string, units: number): Promise<{ allowed: boolean; usage: AiUsageJson; profile: TiboProfile }>;
   tiboProactive(userId: string): Promise<TiboProactiveContext>;
   pendingTiboEvents(): Promise<{ events: TiboEventJson[] }>;
   tiboEventsDone(ids: readonly string[]): Promise<{ ok: true }>;
@@ -132,6 +133,7 @@ export const usageClient = (domain: DomainBinding) => ({
 
 export const tiboClient = (domain: DomainBinding) => ({
   profile: (userId: string) => domain.tiboProfile(userId),
+  turn: (userId: string, units: number) => domain.tiboTurn(userId, units),
   proactive: (userId: string) => domain.tiboProactive(userId),
   pendingEvents: () => domain.pendingTiboEvents(),
   eventsDone: (ids: readonly string[]) => domain.tiboEventsDone(ids),

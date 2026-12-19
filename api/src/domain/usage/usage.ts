@@ -50,6 +50,14 @@ export const canSpend = Effect.fn("canSpend")(function* (userId: string, units: 
   return fits(used, limit, units);
 });
 
+export const checkUsage = Effect.fn("checkUsage")(function* (userId: string, units: number) {
+  const db = yield* Database;
+  const now = new Date();
+  const { timeZone, limit } = yield* accountOf(db, userId);
+  const used = yield* usedUnits(db, userId, periodOf(now, timeZone));
+  return { allowed: fits(used, limit, units), usage: toAiUsage(used, limit, now, timeZone) };
+});
+
 const checkUnits = (units: number) =>
   Number.isInteger(units) && units > 0 && units <= AI_UNITS_PER_CHARGE_MAX
     ? Effect.void
@@ -63,16 +71,19 @@ export const charge = Effect.fn("usage.charge")(function* (
   ref: string | null,
 ) {
   yield* checkUnits(units);
-  const { timeZone } = yield* accountOf(tx, userId);
-  const period = periodOf(new Date(), timeZone);
-  yield* tx
+  const { timeZone, limit } = yield* accountOf(tx, userId);
+  const now = new Date();
+  const period = periodOf(now, timeZone);
+  const [total] = yield* tx
     .insert(AiUsageTotals)
     .values({ userId, period, units })
     .onConflictDoUpdate({
       target: [AiUsageTotals.userId, AiUsageTotals.period],
-      set: { units: sql`${AiUsageTotals.units} + excluded.units`, updatedAt: new Date() },
-    });
+      set: { units: sql`${AiUsageTotals.units} + excluded.units`, updatedAt: now },
+    })
+    .returning({ units: AiUsageTotals.units });
   yield* tx.insert(AiUsageEvents).values({ id: newId(), userId, units, reason, ref });
+  return toAiUsage(total!.units, limit, now, timeZone);
 });
 
 export const recordUsage = Effect.fn("recordUsage")(function* (
@@ -82,8 +93,7 @@ export const recordUsage = Effect.fn("recordUsage")(function* (
   ref: string | null = null,
 ) {
   const db = yield* Database;
-  yield* transaction(db, (tx) => charge(tx, userId, units, reason, ref));
-  return yield* getUsage(userId);
+  return yield* transaction(db, (tx) => charge(tx, userId, units, reason, ref));
 });
 
 export const chargeSplit = Effect.fn("chargeSplit")(function* (

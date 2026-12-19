@@ -1179,10 +1179,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         act.end("skipped", "Too many messages at once");
         return;
       }
-      const [{ allowed, usage: current }, profile] = await Promise.all([
-        usage.check(userId, AI_UNITS_PER_MESSAGE),
-        tiboClient(this.env.DOMAIN).profile(userId),
-      ]);
+      const { allowed, usage: current, profile } = await tiboClient(this.env.DOMAIN).turn(userId, AI_UNITS_PER_MESSAGE);
       if (!allowed) {
         this.send({ type: "limitReached", limit: current.limit });
         this.send({ type: "usage", remaining: current.remaining, limit: current.limit });

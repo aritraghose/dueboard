@@ -98,6 +98,8 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
       );
     const actor = (userId: string) => Schema.decodeUnknownEffect(Id)(userId).pipe(Effect.orDie);
 
+    const handlers = yield* ApiRpcs.toHandlers(apiHandlers).pipe(Effect.provide(services));
+
     let nextRequestId = 0;
 
     return {
@@ -113,7 +115,6 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
           const decoded = yield* Schema.decodeUnknownEffect(rpc.payloadSchema as Schema.Codec<unknown, unknown>)(
             payload,
           ).pipe(Effect.mapError((error) => ({ tag: "InvalidInput", message: error.message })));
-          const handlers = yield* ApiRpcs.toHandlers(apiHandlers).pipe(Effect.provide(services));
           const handler = yield* ApiRpcs.accessHandler(name).pipe(
             Effect.provide(handlers),
           ) as unknown as Effect.Effect<AnyHandler>;
@@ -156,12 +157,8 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             userId: Schema.decodeUnknownEffect(Id)(userId),
             units: Schema.decodeUnknownEffect(Units)(units),
           }).pipe(
-            Effect.flatMap(({ userId, units }) =>
-              Effect.all({
-                allowed: UsageService.canSpend(userId, units),
-                usage: UsageService.getUsage(userId).pipe(Effect.map(usageJson)),
-              }),
-            ),
+            Effect.flatMap(({ userId, units }) => UsageService.checkUsage(userId, units)),
+            Effect.map(({ allowed, usage }) => ({ allowed, usage: usageJson(usage) })),
             Effect.orDie,
           ),
         ),
@@ -249,6 +246,17 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
 
       tiboProfile: (userId: string) =>
         exec(Schema.decodeUnknownEffect(Id)(userId).pipe(Effect.flatMap(TiboService.getTiboProfile), Effect.orDie)),
+      tiboTurn: (userId: string, units: number) =>
+        exec(
+          Effect.all({
+            userId: Schema.decodeUnknownEffect(Id)(userId),
+            units: Schema.decodeUnknownEffect(Units)(units),
+          }).pipe(
+            Effect.flatMap(({ userId, units }) => TiboService.getTiboTurnContext(userId, units)),
+            Effect.map(({ allowed, usage, profile }) => ({ allowed, usage: usageJson(usage), profile })),
+            Effect.orDie,
+          ),
+        ),
       tiboProactive: (userId: string) =>
         exec(Schema.decodeUnknownEffect(Id)(userId).pipe(Effect.flatMap(TiboService.getTiboProactive), Effect.orDie)),
       pendingTiboEvents: () =>
