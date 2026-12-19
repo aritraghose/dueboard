@@ -104,8 +104,19 @@ export const syncTimeZone = Effect.fn("syncTimeZone")(function* (userId: string,
 });
 
 export const bootstrap = Effect.fn("bootstrap")(function* (userId: string, timeZone: string) {
+  const db = yield* Database;
+  const [[row], tags] = yield* Effect.all(
+    [db.select().from(UserSettings).where(eq(UserSettings.userId, userId)).pipe(orDieOnDbError), listTags(userId)],
+    { concurrency: "unbounded" },
+  );
+  const hasSystemTags = SYSTEM_TAGS.every(({ kind }) => tags.some((tag) => tag.systemKind === kind));
+  if (row && hasSystemTags) {
+    const settings =
+      isValidTimeZone(timeZone) && row.timeZone !== timeZone ? yield* syncTimeZone(userId, timeZone) : toSettings(row);
+    return { settings, tags };
+  }
   yield* ensureUserSetup(userId, timeZone);
   const settings = yield* syncTimeZone(userId, timeZone);
-  const tags = yield* listTags(userId);
-  return { settings, tags };
+  const freshTags = yield* listTags(userId);
+  return { settings, tags: freshTags };
 });
