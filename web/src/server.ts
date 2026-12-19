@@ -105,7 +105,7 @@ async function proxyAgent(request: Request): Promise<Response> {
   const [, , agent, name, ...rest] = url.pathname.split("/");
   if (agent === ASK_AGENT) return await proxyAsk(request, url, name ?? "", rest);
 
-  const userId = await getOnboardedUserId(request);
+  const { userId, setCookies } = await getOnboardedUserId(request);
   if (!userId) return new Response("Unauthorized", { status: 401 });
 
   if (agent !== TIBO_AGENT) return new Response("Not found", { status: 404 });
@@ -128,9 +128,11 @@ async function proxyAgent(request: Request): Promise<Response> {
     return upload ? Response.json({ ok: false, error: "too_large" }, { status: 413 }) : limited;
   }
   const hasBody = limited.method !== "GET" && limited.method !== "HEAD";
-  return await env.AGENT.fetch(
+  const response = await env.AGENT.fetch(
     new Request(url, { method: limited.method, headers, body: hasBody ? await limited.arrayBuffer() : null }),
   );
+  const fileRead = limited.method === "GET" && isTiboFilePath(url.pathname);
+  return fileRead ? response : withSetCookies(response, setCookies);
 }
 
 async function proxyAsk(request: Request, url: URL, segment: string, rest: string[]): Promise<Response> {
@@ -150,7 +152,7 @@ async function proxyAsk(request: Request, url: URL, segment: string, rest: strin
   const limited = await limitBody(request);
   if (limited instanceof Response) return limited;
 
-  const userId = await getOnboardedUserId(request);
+  const { userId, setCookies } = await getOnboardedUserId(request);
   const cookie = parseVisitorCookie(readCookie(request, ASK_VISITOR_COOKIE));
   const visitorId = userId ? null : (cookie ?? crypto.randomUUID());
   const visitor: AskVisitor = userId ? { kind: "user", id: userId } : { kind: "anon", id: visitorId! };
@@ -166,7 +168,7 @@ async function proxyAsk(request: Request, url: URL, segment: string, rest: strin
       body: limited.method === "POST" ? await limited.arrayBuffer() : null,
     }),
   );
-  if (userId || cookie) return response;
+  if (userId || cookie) return withSetCookies(response, setCookies);
   const withCookie = new Response(response.body, response);
   withCookie.headers.append(
     "set-cookie",
@@ -179,16 +181,17 @@ async function convertAskDocument(request: Request): Promise<Response> {
   const answer = (body: AskConversion, status = 200) => Response.json(body, { status });
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   if (request.headers.get("origin") !== new URL(request.url).origin) return new Response("Forbidden", { status: 403 });
-  const userId = await getOnboardedUserId(request);
+  const { userId, setCookies } = await getOnboardedUserId(request);
   if (!userId) return new Response("Unauthorized", { status: 401 });
+  const answerWithCookies = (body: AskConversion, status = 200) => withSetCookies(answer(body, status), setCookies);
   const { success } = await env.ASK_DOCUMENT_RATE_LIMIT.limit({ key: userId });
-  if (!success) return answer({ ok: false, error: "limited" }, 429);
+  if (!success) return answerWithCookies({ ok: false, error: "limited" }, 429);
 
   const limited = await limitBody(request, ASK_DOCUMENT_MAX_BYTES);
-  if (limited instanceof Response) return answer({ ok: false, error: "too_large" }, 413);
+  if (limited instanceof Response) return answerWithCookies({ ok: false, error: "too_large" }, 413);
   const bytes = new Uint8Array(await limited.arrayBuffer());
   const isPdf = bytes.length > 5 && new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-";
-  if (!isPdf) return answer({ ok: false, error: "not_pdf" }, 415);
+  if (!isPdf) return answerWithCookies({ ok: false, error: "not_pdf" }, 415);
 
   const name = fileName(request.headers.get("x-file-name"));
   try {
@@ -198,14 +201,14 @@ async function convertAskDocument(request: Request): Promise<Response> {
     );
     if (result.format === "error") {
       console.error("Ask document conversion failed", result.error);
-      return answer({ ok: false, error: "failed" }, 422);
+      return answerWithCookies({ ok: false, error: "failed" }, 422);
     }
     const { text, truncated } = documentText(result.data, ASK_DOCUMENT_MAX_LENGTH);
-    if (text.length === 0) return answer({ ok: false, error: "empty" }, 422);
-    return answer({ ok: true, name, text, truncated });
+    if (text.length === 0) return answerWithCookies({ ok: false, error: "empty" }, 422);
+    return answerWithCookies({ ok: true, name, text, truncated });
   } catch (error) {
     console.error("Ask document conversion failed", error);
-    return answer({ ok: false, error: "failed" }, 502);
+    return answerWithCookies({ ok: false, error: "failed" }, 502);
   }
 }
 
@@ -230,17 +233,32 @@ function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-async function getOnboardedUserId(request: Request): Promise<string | null> {
-  const url = new URL("/api/auth/get-session", request.url);
-  url.searchParams.set("disableCookieCache", "true");
-  const response = await env.API.fetch(
-    new Request(url, {
-      headers: { cookie: request.headers.get("cookie") ?? "" },
-    }),
-  );
-  if (!response.ok) return null;
-  const session = (await response.json()) as {
-    user: { id: string; username?: string | null };
-  } | null;
-  return session?.user.username ? session.user.id : null;
+function withSetCookies(response: Response, setCookies: readonly string[]): Response {
+  if (setCookies.length === 0) return response;
+  const copy = new Response(response.body, response);
+  for (const cookie of setCookies) copy.headers.append("set-cookie", cookie);
+  return copy;
+}
+
+async function getOnboardedUserId(request: Request): Promise<{ userId: string | null; setCookies: string[] }> {
+  const fetchSession = async (live: boolean) => {
+    const url = new URL("/api/auth/get-session", request.url);
+    if (live) url.searchParams.set("disableCookieCache", "true");
+    const response = await env.API.fetch(
+      new Request(url, {
+        headers: { cookie: request.headers.get("cookie") ?? "" },
+      }),
+    );
+    if (!response.ok) return { session: null, setCookies: [] as string[] };
+    const session = (await response.json()) as {
+      user: { id: string; username?: string | null };
+    } | null;
+    return { session, setCookies: response.headers.getSetCookie() };
+  };
+  let result = await fetchSession(false);
+  if (result.session && !result.session.user.username) result = await fetchSession(true);
+  return {
+    userId: result.session?.user.username ? result.session.user.id : null,
+    setCookies: result.setCookies,
+  };
 }

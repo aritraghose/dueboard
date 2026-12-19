@@ -4,7 +4,10 @@ import { RuntimeContext } from "alchemy";
 import type { HttpEffect } from "alchemy/Http";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Cookies from "effect/http/Cookies";
+import * as HttpHeaders from "effect/http/Headers";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import type * as Scope from "effect/Scope";
@@ -35,6 +38,10 @@ import { relations } from "./schema.ts";
 // keeps it running nonstop. This sweep is a slow safety net; owners already settle their own
 // expired sessions on read.
 const SAFETY_NET_CRON = "17 */6 * * *";
+
+// Destructive RPCs always verify the session against the database instead of the 60s cookie cache.
+const LIVE_SESSION_RPCS = new Set(["DeleteAccount"]);
+const COOKIE_SINK_HEADER = "x-dueboard-cookie-sink";
 
 export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()(
   "ApiWorker",
@@ -75,13 +82,34 @@ export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()
     );
 
     const auth = yield* Auth;
-    const sessionFrom = (headers: unknown) =>
-      auth.api
-        .getSession({
-          headers: new Headers(headers as Record<string, string>),
-          query: { disableCookieCache: true },
-        })
-        .pipe(Effect.orDie);
+    const pendingCookies = new Map<string, string[]>();
+    const sessionFrom = (headers: unknown, disableCookieCache = false) =>
+      Effect.gen(function* () {
+        const raw = headers as Record<string, string | undefined>;
+        const sinkId = raw[COOKIE_SINK_HEADER];
+        const requestHeaders = new Headers(headers as Record<string, string>);
+        requestHeaders.delete(COOKIE_SINK_HEADER);
+        const instance = yield* auth.auth;
+        const fetch = (live: boolean) =>
+          Effect.promise(() =>
+            instance.api.getSession({
+              headers: requestHeaders,
+              ...(live ? { query: { disableCookieCache: true } } : {}),
+              returnHeaders: true,
+            }),
+          ).pipe(
+            Effect.map(({ headers: responseHeaders, response }) => {
+              const sink = sinkId ? pendingCookies.get(sinkId) : undefined;
+              if (sink) sink.push(...responseHeaders.getSetCookie());
+              return response;
+            }),
+          );
+        const session = yield* fetch(disableCookieCache);
+        if (!disableCookieCache && session && !session.user.username) {
+          return yield* fetch(true);
+        }
+        return session;
+      });
     const tooManyRequests = new TooManyRequests({
       message: "Too many requests. Please wait a minute and try again.",
     });
@@ -92,9 +120,9 @@ export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()
         ),
         Effect.provide(RuntimeContext.phantom),
       );
-    const authentication = Layer.succeed(Authentication, (effect, { headers }) =>
+    const authentication = Layer.succeed(Authentication, (effect, { headers, rpc }) =>
       Effect.gen(function* () {
-        const session = yield* sessionFrom(headers);
+        const session = yield* sessionFrom(headers, LIVE_SESSION_RPCS.has(rpc._tag));
         if (!session) {
           return yield* new Unauthorized({ message: "Sign in to continue." });
         }
@@ -156,7 +184,18 @@ export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()
         if (path === "/api/auth" || path.startsWith("/api/auth/")) {
           return yield* auth.fetch;
         }
-        return yield* rpc;
+        const sinkId = crypto.randomUUID();
+        const setCookies: string[] = [];
+        pendingCookies.set(sinkId, setCookies);
+        const modified = request.modify({
+          headers: HttpHeaders.set(request.headers, COOKIE_SINK_HEADER, sinkId),
+        });
+        const response = yield* Effect.provideService(rpc, HttpServerRequest, modified).pipe(
+          Effect.ensuring(Effect.sync(() => pendingCookies.delete(sinkId))),
+        );
+        return setCookies.length > 0
+          ? HttpServerResponse.mergeCookies(response, Cookies.fromSetCookie(setCookies))
+          : response;
       });
     }).pipe(
       Effect.provide(Layer.mergeAll(handlers, authentication, optionalAuthentication, RpcSerialization.layerJson)),
