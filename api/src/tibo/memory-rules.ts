@@ -7,6 +7,7 @@ export const MIN_RECENT_MESSAGES = 10;
 
 export const RELEVANT_MEMORIES = 8;
 export const IMPORTANT_MEMORIES = 6;
+export const INLINE_MEMORY_LIMIT = RELEVANT_MEMORIES + IMPORTANT_MEMORIES;
 export const RELEVANT_SCORE = 0.4;
 export const RELATED_SCORE = 0.5;
 
@@ -202,18 +203,31 @@ const STOPWORDS = new Set(
   ).split(" "),
 );
 
+const ACK_WORDS = new Set(
+  (
+    "ok okay kk k yes yep yeah yup ya no nope nah sure thanks thank thx ty cool nice great awesome " +
+    "got gotcha alright fine good lol lmao haha hahaha hehe hi hey hello yo bye gm gn please pls " +
+    "done bet same true right wait hmm uh um oh ah wow yay oof np idk confirm cancel"
+  ).split(" "),
+);
+
+const queryWords = (text: string) => [
+  ...new Set(
+    text
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}']+/u)
+      .map((word) => word.replace(/^'+|'+$/g, ""))
+      .filter((word) => word.length >= 2 && !STOPWORDS.has(word)),
+  ),
+];
+
 export const ftsQuery = (text: string): string | null => {
-  const words = [
-    ...new Set(
-      text
-        .toLowerCase()
-        .split(/[^\p{L}\p{N}']+/u)
-        .map((word) => word.replace(/^'+|'+$/g, ""))
-        .filter((word) => word.length >= 2 && !STOPWORDS.has(word)),
-    ),
-  ].slice(0, 12);
+  const words = queryWords(text).slice(0, 12);
   return words.length > 0 ? words.map((word) => `"${word.replace(/"/g, "")}"`).join(" OR ") : null;
 };
+
+/** Returns false for empty, emoji-only, or short acknowledgement replies where vector recall only adds noise. */
+export const shouldSearchMemories = (text: string): boolean => queryWords(text).some((word) => !ACK_WORDS.has(word));
 
 export const parseModelJson = (text: string): unknown => {
   const start = text.indexOf("{");

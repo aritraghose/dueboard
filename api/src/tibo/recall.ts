@@ -9,6 +9,7 @@ import {
   estimateTokens,
   ftsQuery,
   IMPORTANT_MEMORIES,
+  INLINE_MEMORY_LIMIT,
   monthLabel,
   periodEnd,
   periodLabel,
@@ -17,6 +18,7 @@ import {
   RELEVANT_SCORE,
   SECTION_BUDGET_TOKENS,
   type SummaryLevel,
+  shouldSearchMemories,
   truncateToTokens,
 } from "./memory-rules.ts";
 import type { TiboMemoryKind, TiboRole } from "./protocol.ts";
@@ -81,9 +83,16 @@ export const storySection = (store: MemoryStore, today: string): ContextSection 
 };
 
 export async function recallMemories(ctx: RecallContext, text: string): Promise<MemoryRow[]> {
+  const activeCount = ctx.store.countActive();
+  if (activeCount === 0) return [];
+  if (activeCount <= INLINE_MEMORY_LIMIT) {
+    return ctx.store
+      .listActive(INLINE_MEMORY_LIMIT)
+      .sort((a, b) => b.importance - a.importance || b.updatedAt - a.updatedAt);
+  }
   const important = ctx.store.recentImportant(3, IMPORTANT_MEMORIES);
   let relevant: MemoryRow[] = [];
-  if (text.trim() && ctx.store.countActive() > 0) {
+  if (shouldSearchMemories(text)) {
     try {
       const vector = await embedQuery(ctx.env, text);
       const { matches } = await ctx.env.MEMORY.query(vector, {

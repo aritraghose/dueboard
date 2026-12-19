@@ -17,6 +17,7 @@ import {
   periodLabel,
   periodStart,
   SETTLE_MS,
+  shouldSearchMemories,
   type TurnMemoryWork,
   truncateToTokens,
 } from "./memory-rules.ts";
@@ -107,6 +108,21 @@ describe("ftsQuery", () => {
 
   test("nothing left to search", () => {
     expect(ftsQuery("what did you say?")).toBeNull();
+  });
+
+  test("shouldSearchMemories skips empty, emoji-only and short acknowledgement replies", () => {
+    for (const skip of ["", "   ", "👍", "ok", "okay thanks!", "yes please", "haha nice", "got it", "do it", "hi!"]) {
+      expect(shouldSearchMemories(skip)).toBe(false);
+    }
+    for (const search of [
+      "remind me about my dentist",
+      "yes, add milk to groceries",
+      "cancel my flight to Paris",
+      "thanks for reminding me about Priya",
+      "আমার পরীক্ষা কবে",
+    ]) {
+      expect(shouldSearchMemories(search)).toBe(true);
+    }
   });
 });
 
