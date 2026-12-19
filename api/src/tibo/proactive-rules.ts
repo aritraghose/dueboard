@@ -61,9 +61,33 @@ export const slotStillPlanned = (slot: ProactiveSlot, settings: TiboProactiveSet
 export const planFingerprint = (settings: TiboProactiveSettings, timeZone: string) =>
   JSON.stringify({ timeZone, ...settings });
 
-export interface GateInput {
-  readonly kind: ProactiveKind;
-  readonly settings: TiboProactiveSettings;
+export interface CachedProactivePlan extends TiboProactiveSettings {
+  readonly timeZone: string;
+}
+
+export const parsePlanFingerprint = (raw: string | null): CachedProactivePlan | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CachedProactivePlan> | null;
+    if (
+      !parsed ||
+      typeof parsed.timeZone !== "string" ||
+      typeof parsed.enabled !== "boolean" ||
+      typeof parsed.morningPlan !== "boolean" ||
+      typeof parsed.morningTime !== "string" ||
+      typeof parsed.deadlineNudges !== "boolean" ||
+      typeof parsed.habitCheck !== "boolean" ||
+      typeof parsed.eveningTime !== "string"
+    ) {
+      return null;
+    }
+    return parsed as CachedProactivePlan;
+  } catch {
+    return null;
+  }
+};
+
+export interface LocalGateInput {
   readonly now: number;
   readonly at: number;
   readonly lastMessageAt: number | null;
@@ -71,15 +95,27 @@ export interface GateInput {
   readonly lastSeenAt: number | null;
 }
 
-export const gate = (input: GateInput): SkipReason | null => {
-  const { kind, settings, now } = input;
-  if (!settings.enabled) return "off";
-  if (!kindEnabled(kind, settings)) return "kind_off";
+export const localGate = (
+  input: LocalGateInput,
+): Extract<SkipReason, "stale" | "dormant" | "busy" | "quiet"> | null => {
+  const { now } = input;
   if (now - input.at > STALE_MS) return "stale";
   if (input.lastSeenAt === null || now - input.lastSeenAt > DORMANT_MS) return "dormant";
   if (input.busy) return "busy";
   if (input.lastMessageAt !== null && now - input.lastMessageAt < QUIET_MS) return "quiet";
   return null;
+};
+
+export interface GateInput extends LocalGateInput {
+  readonly kind: ProactiveKind;
+  readonly settings: TiboProactiveSettings;
+}
+
+export const gate = (input: GateInput): SkipReason | null => {
+  const { kind, settings } = input;
+  if (!settings.enabled) return "off";
+  if (!kindEnabled(kind, settings)) return "kind_off";
+  return localGate(input);
 };
 
 export interface CheckInFocus {

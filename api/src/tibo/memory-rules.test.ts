@@ -7,12 +7,17 @@ import {
   childLevel,
   chunkMessages,
   cosine,
+  DAY_SUMMARY_THRESHOLD,
+  EXTRACT_BATCH,
   ftsQuery,
+  nextTurnMemoryJob,
   parentPeriods,
   parseModelJson,
   periodEnd,
   periodLabel,
   periodStart,
+  SETTLE_MS,
+  type TurnMemoryWork,
   truncateToTokens,
 } from "./memory-rules.ts";
 
@@ -135,6 +140,42 @@ describe("helpers", () => {
     expect(new Date(startOfDayIn("Asia/Kolkata", "2026-11-04")).toISOString()).toBe("2026-11-03T18:30:00.000Z");
     expect(new Date(startOfDayIn("America/New_York", "2026-03-08")).toISOString()).toBe("2026-03-08T05:00:00.000Z");
     expect(new Date(startOfDayIn("America/New_York", "2026-03-09")).toISOString()).toBe("2026-03-09T04:00:00.000Z");
+  });
+
+  test("nextTurnMemoryJob skips the 60s wake-up when nothing is ready yet", () => {
+    const empty: TurnMemoryWork = {
+      hasPendingFiles: false,
+      unextracted: 0,
+      unsummarized: 0,
+      unchunked: 0,
+      hasPastDayUnsummarized: false,
+      hasDirtyRollups: false,
+      hasUnembedded: false,
+    };
+    expect(nextTurnMemoryJob(empty, 60)).toBeNull();
+    expect(nextTurnMemoryJob({ ...empty, unextracted: 2, unchunked: 2, unsummarized: 2 }, 60)).toEqual({
+      delaySeconds: (SETTLE_MS + 60_000) / 1000,
+      reason: "settle",
+    });
+    expect(nextTurnMemoryJob({ ...empty, hasPendingFiles: true }, 60)).toEqual({ delaySeconds: 60, reason: "turn" });
+    expect(nextTurnMemoryJob({ ...empty, unextracted: EXTRACT_BATCH }, 60)).toEqual({
+      delaySeconds: 60,
+      reason: "turn",
+    });
+    expect(nextTurnMemoryJob({ ...empty, unchunked: CHUNK_MESSAGES }, 60)).toEqual({
+      delaySeconds: 60,
+      reason: "turn",
+    });
+    expect(nextTurnMemoryJob({ ...empty, unsummarized: DAY_SUMMARY_THRESHOLD }, 60)).toEqual({
+      delaySeconds: 60,
+      reason: "turn",
+    });
+    expect(nextTurnMemoryJob({ ...empty, hasPastDayUnsummarized: true }, 60)).toEqual({
+      delaySeconds: 60,
+      reason: "turn",
+    });
+    expect(nextTurnMemoryJob({ ...empty, hasDirtyRollups: true }, 60)).toEqual({ delaySeconds: 60, reason: "turn" });
+    expect(nextTurnMemoryJob({ ...empty, hasUnembedded: true }, 60)).toEqual({ delaySeconds: 60, reason: "turn" });
   });
 });
 

@@ -7,7 +7,9 @@ import {
   DORMANT_MS,
   type GateInput,
   gate,
+  localGate,
   nextSlot,
+  parsePlanFingerprint,
   planFingerprint,
   QUIET_MS,
   STALE_MS,
@@ -109,6 +111,20 @@ describe("gate", () => {
   test("timed check-ins pause for someone who stopped opening the app", () => {
     expect(gate(input({ lastSeenAt: now - DORMANT_MS - 1 }))).toBe("dormant");
     expect(gate(input({ lastSeenAt: null }))).toBe("dormant");
+  });
+
+  test("localGate and cached plan fingerprint work without hitting settings", () => {
+    expect(localGate(input())).toBeNull();
+    expect(localGate(input({ lastSeenAt: now - DORMANT_MS - 1 }))).toBe("dormant");
+    expect(localGate(input({ lastMessageAt: now - 60_000 }))).toBe("quiet");
+    expect(localGate(input({ busy: true }))).toBe("busy");
+    expect(localGate(input({ now: input().at + STALE_MS + 1 }))).toBe("stale");
+
+    const raw = planFingerprint(settings({ morningTime: "07:30" }), NY);
+    expect(parsePlanFingerprint(raw)).toEqual({ timeZone: NY, ...settings({ morningTime: "07:30" }) });
+    expect(parsePlanFingerprint(null)).toBeNull();
+    expect(parsePlanFingerprint("{broken")).toBeNull();
+    expect(parsePlanFingerprint("{}")).toBeNull();
   });
 });
 

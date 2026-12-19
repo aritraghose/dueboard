@@ -44,7 +44,7 @@ import {
 } from "./image-rules.ts";
 import { MemoryStore } from "./memory.ts";
 import { type JobContext, MemoryJobs } from "./memory-jobs.ts";
-import { DAILY_JOB_CAP, DEV_DAILY_JOB_CAP, estimateTokens, SETTLE_MS } from "./memory-rules.ts";
+import { DAILY_JOB_CAP, DEV_DAILY_JOB_CAP, estimateTokens, nextTurnMemoryJob, SETTLE_MS } from "./memory-rules.ts";
 import { MEMORY_JOB_RETRY_S, type MemoryJobNext, MemoryJobSchedule } from "./memory-schedule.ts";
 import { PERSONA } from "./persona.ts";
 import { type CheckInOutcome, ProactiveStore } from "./proactive.ts";
@@ -54,11 +54,13 @@ import {
   checkInSection,
   type GateInput,
   gate,
+  localGate,
   nextSlot,
   PLAN_GRACE_MS,
   PROACTIVE_KINDS,
   type ProactiveKind,
   type ProactiveSlot,
+  parsePlanFingerprint,
   planFingerprint,
   SCHEDULED_KINDS,
   type SkipReason,
@@ -736,14 +738,21 @@ export class TiboAgent extends Agent<AgentEnv> {
     let memoryAct: Activity | undefined;
     let memoryStep: Activity | undefined;
     try {
-      const profile = await tiboClient(this.env.DOMAIN)
-        .profile(this.name)
-        .catch(() => null);
-      if (profile) {
-        this.memory.set("time_zone", profile.timeZone);
-        this.memory.set("first_name", profile.firstName);
+      let timeZone = this.memory.get("time_zone");
+      let firstName = this.memory.get("first_name");
+      if (!timeZone || !firstName) {
+        const profile = await tiboClient(this.env.DOMAIN)
+          .profile(this.name)
+          .catch(() => null);
+        if (profile) {
+          timeZone = profile.timeZone;
+          firstName = profile.firstName;
+          this.memory.set("time_zone", timeZone);
+          this.memory.set("first_name", firstName);
+        }
       }
-      const timeZone = profile?.timeZone ?? this.memory.get("time_zone") ?? "UTC";
+      timeZone ??= "UTC";
+      firstName ??= "the user";
       const now = new Date();
       const before = this.memory.stats();
       const progress = (label: string) => {
@@ -758,7 +767,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         thread: this.thread,
         files: this.files,
         timeZone,
-        firstName: profile?.firstName ?? this.memory.get("first_name") ?? "the user",
+        firstName,
         now,
         cap: this.dev ? DEV_DAILY_JOB_CAP : DAILY_JOB_CAP,
         fresh: this.freshMemories,
@@ -802,13 +811,19 @@ export class TiboAgent extends Agent<AgentEnv> {
     }
   }
 
-  private async planProactive(given?: TiboProactiveContext, firing?: { slot: ProactiveSlot; scheduleId: string }) {
-    const context = given ?? (await tiboClient(this.env.DOMAIN).proactive(this.name));
+  private async cancelProactiveSlots(keepScheduleId?: string) {
     for (const schedule of await this.listSchedules()) {
-      if (schedule.callback === "proactiveFire" && schedule.id !== firing?.scheduleId) {
+      if (schedule.callback === "proactiveFire" && schedule.id !== keepScheduleId) {
         await this.cancelSchedule(schedule.id);
       }
     }
+  }
+
+  private async planProactive(given?: TiboProactiveContext, firing?: { slot: ProactiveSlot; scheduleId: string }) {
+    const context = given ?? (await tiboClient(this.env.DOMAIN).proactive(this.name));
+    this.memory.set("time_zone", context.timeZone);
+    this.memory.set("first_name", context.firstName);
+    await this.cancelProactiveSlots(firing?.scheduleId);
     const now = Date.now();
     for (const kind of SCHEDULED_KINDS) {
       const time = slotTime(kind, context.proactive);
@@ -851,7 +866,39 @@ export class TiboAgent extends Agent<AgentEnv> {
     });
   }
 
+  private recordSkip(id: string, kind: ProactiveKind, day: string, now: number, reason: SkipReason) {
+    if (!this.proactive.claim(id, kind, day, now)) return;
+    this.proactive.finish(id, reason);
+    if (this.dev) console.log("Tibo check-in skipped", id, reason);
+  }
+
   private async runSlot(slot: ProactiveSlot, scheduleId: string) {
+    if (!slot.dev) {
+      const now = Date.now();
+      const localSkip = localGate({
+        now,
+        at: slot.at,
+        lastMessageAt: this.thread.lastMessageAt(),
+        busy: this.running,
+        lastSeenAt: this.proactive.getNumber("last_seen_at"),
+      });
+      if (localSkip === "dormant") {
+        // Pause check-in alarms while inactive; onConnect re-plans when the user returns.
+        await this.cancelProactiveSlots(scheduleId);
+        this.proactive.clear("proactive_plan");
+        this.recordSkip(`${slot.kind}:${slot.day}`, slot.kind, slot.day, now, "dormant");
+        return;
+      }
+      if (localSkip !== null) {
+        const cached = parsePlanFingerprint(this.proactive.get("proactive_plan"));
+        if (cached && slotStillPlanned(slot, cached, cached.timeZone)) {
+          const time = slotTime(slot.kind, cached);
+          if (time) await this.armSlot(nextSlot(slot.kind, cached.timeZone, time, Math.max(now, slot.at)));
+          this.recordSkip(`${slot.kind}:${slot.day}`, slot.kind, slot.day, now, localSkip);
+          return;
+        }
+      }
+    }
     let context: TiboProactiveContext;
     try {
       context = await tiboClient(this.env.DOMAIN).proactive(this.name);
@@ -860,6 +907,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       await this.schedule(5 * 60, "replanProactive", { retry: true }, { idempotent: true });
       return;
     }
+    this.memory.set("time_zone", context.timeZone);
+    this.memory.set("first_name", context.firstName);
     if (this.proactive.get("proactive_plan") !== planFingerprint(context.proactive, context.timeZone)) {
       await this.planProactive(context, { slot, scheduleId });
     } else {
@@ -1086,12 +1135,31 @@ export class TiboAgent extends Agent<AgentEnv> {
         console.error("Tibo's turn queue failed", error);
       } finally {
         this.running = false;
-        await this.scheduleMemoryJobs(MEMORY_JOB_DELAY_S, "turn").catch((error: unknown) =>
-          console.error("Scheduling memory jobs failed", error),
-        );
+        await this.scheduleAfterTurn().catch((error: unknown) => console.error("Scheduling memory jobs failed", error));
       }
     });
     return result;
+  }
+
+  private scheduleAfterTurn() {
+    const timeZone = this.memory.get("time_zone") ?? "UTC";
+    const today = dayIn(timeZone, new Date());
+    const firstUnsummarized = this.thread.after(this.memory.getNumber("summarized_seq"), 1)[0];
+    const next = nextTurnMemoryJob(
+      {
+        hasPendingFiles: this.files.pendingNotes(1).length > 0,
+        unextracted: this.thread.countAfter(this.memory.getNumber("extracted_seq")),
+        unsummarized: this.thread.countAfter(this.memory.getNumber("summarized_seq")),
+        unchunked: this.thread.countAfter(this.memory.getNumber("chunked_seq")),
+        hasPastDayUnsummarized:
+          firstUnsummarized !== undefined && dayIn(timeZone, new Date(firstUnsummarized.createdAt)) < today,
+        hasDirtyRollups: this.memory.dirtyRollups().size > 0,
+        hasUnembedded: this.memory.chunksToEmbed(1).length > 0 || this.memory.memoriesToEmbed(1).length > 0,
+      },
+      MEMORY_JOB_DELAY_S,
+    );
+    if (!next) return Promise.resolve();
+    return this.scheduleMemoryJobs(next.delaySeconds, next.reason);
   }
 
   private async turn() {
@@ -1815,6 +1883,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       let answered = false;
       try {
         const profile = await tiboClient(this.env.DOMAIN).profile(this.name);
+        this.memory.set("time_zone", profile.timeZone);
+        this.memory.set("first_name", profile.firstName);
         const context = buildTurnContext({
           persona: PERSONA,
           profile,

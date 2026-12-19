@@ -17,6 +17,41 @@ export const CHUNK_MESSAGES = 8;
 export const CHUNK_CHARS = 1_500;
 export const SETTLE_MS = 20 * 60_000;
 
+export interface TurnMemoryWork {
+  readonly hasPendingFiles: boolean;
+  readonly unextracted: number;
+  readonly unsummarized: number;
+  readonly unchunked: number;
+  readonly hasPastDayUnsummarized: boolean;
+  readonly hasDirtyRollups: boolean;
+  readonly hasUnembedded: boolean;
+}
+
+/**
+ * Decides whether a memory job has work ready right now (60s) or can wait
+ * until the conversation settles (21 min), avoiding pointless wake-ups after short turns.
+ */
+export const nextTurnMemoryJob = (
+  work: TurnMemoryWork,
+  immediateDelaySeconds: number,
+): { readonly delaySeconds: number; readonly reason: "turn" | "settle" } | null => {
+  if (
+    work.hasPendingFiles ||
+    work.unextracted >= EXTRACT_BATCH ||
+    work.unsummarized >= DAY_SUMMARY_THRESHOLD ||
+    work.hasPastDayUnsummarized ||
+    work.hasDirtyRollups ||
+    work.unchunked >= CHUNK_MESSAGES ||
+    work.hasUnembedded
+  ) {
+    return { delaySeconds: immediateDelaySeconds, reason: "turn" };
+  }
+  if (work.unextracted > 0 || work.unchunked > 0 || work.unsummarized > 0) {
+    return { delaySeconds: (SETTLE_MS + 60_000) / 1000, reason: "settle" };
+  }
+  return null;
+};
+
 export const DAILY_JOB_CAP = { modelCalls: 40, embeddings: 600 } as const;
 export const DEV_DAILY_JOB_CAP = { modelCalls: 600, embeddings: 6_000 } as const;
 export const CALLS_PER_RUN = 12;

@@ -128,4 +128,8 @@ export class ProactiveStore {
       String(value),
     );
   }
+
+  clear(key: AgentStateKey) {
+    this.sql.exec(`DELETE FROM agent_state WHERE key = ?`, key);
+  }
 }
