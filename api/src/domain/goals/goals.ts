@@ -628,8 +628,9 @@ const loadEvents = (tx: Executor, userId: string, goalIds: ReadonlyArray<string>
 const summaries = (tx: Executor, userId: string, goals: ReadonlyArray<GoalRow>, eventLimit: number) =>
   Effect.gen(function* () {
     const ids = goals.map((g) => g.id);
-    const links = yield* loadLinks(tx, userId, ids);
-    const events = yield* loadEvents(tx, userId, ids, eventLimit);
+    const [links, events] = yield* Effect.all([loadLinks(tx, userId, ids), loadEvents(tx, userId, ids, eventLimit)], {
+      concurrency: "unbounded",
+    });
     return goals.map(
       (goal) =>
         new GoalSummary({
@@ -650,13 +651,17 @@ export const getGoal = Effect.fn("getGoal")(function* (userId: string, id: strin
   }).pipe(orDieOnDbError);
 });
 
-export const listGoalsForDay = Effect.fn("listGoalsForDay")(function* (userId: string, date: LocalDate) {
+export const listGoalsForDay = Effect.fn("listGoalsForDay")(function* (
+  userId: string,
+  date: LocalDate,
+  timeZone?: string,
+) {
   const day = yield* decodeInput(LocalDate)(date);
   const db = yield* Database;
   return yield* Effect.gen(function* () {
-    const { timeZone } = yield* userSettings(db, userId);
+    const zone = timeZone ?? (yield* userSettings(db, userId)).timeZone;
     const localDay = (column: typeof Goals.createdAt | typeof Goals.completedAt) =>
-      sql`(${column} at time zone ${timeZone})::date`;
+      sql`(${column} at time zone ${zone})::date`;
     const rows = yield* db
       .select()
       .from(Goals)

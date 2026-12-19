@@ -241,31 +241,41 @@ export const listUnscheduledTasks = Effect.fn("listUnscheduledTasks")(function* 
 ) {
   const { settledOn } = yield* decodeInput(ListUnscheduledTasksInput)(input);
   const db = yield* Database;
-  const open = yield* db
-    .select()
-    .from(Tasks)
-    .where(and(eq(Tasks.userId, userId), unscheduled, ne(Tasks.status, "settled")))
-    .orderBy(asc(Tasks.createdAt), asc(Tasks.id))
-    .pipe(orDieOnDbError);
-  const settled = settledOn
-    ? yield* db
-        .select({ task: Tasks })
+  const [open, settled] = yield* Effect.all(
+    [
+      db
+        .select()
         .from(Tasks)
-        .innerJoin(
-          Activity,
-          and(
-            eq(Activity.subjectId, Tasks.id),
-            eq(Activity.subjectType, "task"),
-            eq(Activity.kind, "task_settled"),
-            eq(Activity.userId, userId),
-          ),
-        )
-        .where(
-          and(eq(Tasks.userId, userId), unscheduled, eq(Tasks.status, "settled"), eq(Activity.localDate, settledOn)),
-        )
-        .orderBy(desc(Tasks.settledAt))
-        .pipe(orDieOnDbError)
-    : [];
+        .where(and(eq(Tasks.userId, userId), unscheduled, ne(Tasks.status, "settled")))
+        .orderBy(asc(Tasks.createdAt), asc(Tasks.id))
+        .pipe(orDieOnDbError),
+      settledOn
+        ? db
+            .select({ task: Tasks })
+            .from(Tasks)
+            .innerJoin(
+              Activity,
+              and(
+                eq(Activity.subjectId, Tasks.id),
+                eq(Activity.subjectType, "task"),
+                eq(Activity.kind, "task_settled"),
+                eq(Activity.userId, userId),
+              ),
+            )
+            .where(
+              and(
+                eq(Tasks.userId, userId),
+                unscheduled,
+                eq(Tasks.status, "settled"),
+                eq(Activity.localDate, settledOn),
+              ),
+            )
+            .orderBy(desc(Tasks.settledAt))
+            .pipe(orDieOnDbError)
+        : Effect.succeed([]),
+    ],
+    { concurrency: "unbounded" },
+  );
   return new UnscheduledTasks({
     open: open.map(toTask),
     settled: settled.map(({ task }) => toTask(task)),

@@ -429,26 +429,37 @@ export const getHabit = Effect.fn("getHabit")(function* (userId: string, id: str
   const db = yield* Database;
   return yield* Effect.gen(function* () {
     const habit = yield* findHabit(db, userId, id);
-    const today = yield* userToday(db, userId);
-    const pauses = (yield* loadPauses(db, [id])).get(id) ?? [];
-    const checkins = (yield* loadCheckins(db, userId, [id])).get(id) ?? [];
-    return habitSummary(habit, pauses, checkins, today);
+    const [today, pauses, checkins] = yield* Effect.all(
+      [userToday(db, userId), loadPauses(db, [id]), loadCheckins(db, userId, [id])],
+      { concurrency: "unbounded" },
+    );
+    return habitSummary(habit, pauses.get(id) ?? [], checkins.get(id) ?? [], today);
   }).pipe(orDieOnDbError);
 });
 
-export const listHabitsForDay = Effect.fn("listHabitsForDay")(function* (userId: string, date: LocalDate) {
+export const listHabitsForDay = Effect.fn("listHabitsForDay")(function* (
+  userId: string,
+  date: LocalDate,
+  timeZone?: string,
+) {
   const day = yield* decodeInput(LocalDate)(date);
   const db = yield* Database;
   return yield* Effect.gen(function* () {
-    const habits = yield* db
-      .select()
-      .from(Habits)
-      .where(and(eq(Habits.userId, userId), ne(Habits.status, "archived")))
-      .orderBy(asc(Habits.createdAt), asc(Habits.id));
+    const [habits, today] = yield* Effect.all(
+      [
+        db
+          .select()
+          .from(Habits)
+          .where(and(eq(Habits.userId, userId), ne(Habits.status, "archived")))
+          .orderBy(asc(Habits.createdAt), asc(Habits.id)),
+        timeZone ? Effect.succeed(todayIn(timeZone)) : userToday(db, userId),
+      ],
+      { concurrency: "unbounded" },
+    );
     const ids = habits.map((h) => h.id);
-    const today = yield* userToday(db, userId);
-    const pauses = yield* loadPauses(db, ids);
-    const checkins = yield* loadCheckins(db, userId, ids);
+    const [pauses, checkins] = yield* Effect.all([loadPauses(db, ids), loadCheckins(db, userId, ids)], {
+      concurrency: "unbounded",
+    });
     const due: Array<HabitOnDay> = [];
     const settled: Array<HabitOnDay> = [];
     for (const habit of habits) {
@@ -480,8 +491,9 @@ export const listUpcomingHabits = (userId: string, from: LocalDate, until: Local
       .where(and(eq(Habits.userId, userId), ne(Habits.status, "archived")))
       .orderBy(asc(Habits.createdAt), asc(Habits.id));
     const ids = habits.map((h) => h.id);
-    const pauses = yield* loadPauses(db, ids);
-    const checkins = yield* loadCheckins(db, userId, ids);
+    const [pauses, checkins] = yield* Effect.all([loadPauses(db, ids), loadCheckins(db, userId, ids)], {
+      concurrency: "unbounded",
+    });
     const byDay = new Map<LocalDate, Array<UpcomingHabit>>();
     for (const habit of habits) {
       const index = indexCheckins(checkins.get(habit.id) ?? []);
@@ -509,15 +521,17 @@ export const listUpcomingHabits = (userId: string, from: LocalDate, until: Local
 export const listHabits = Effect.fn("listHabits")(function* (userId: string) {
   const db = yield* Database;
   return yield* Effect.gen(function* () {
-    const habits = yield* db
-      .select()
-      .from(Habits)
-      .where(eq(Habits.userId, userId))
-      .orderBy(asc(Habits.createdAt), asc(Habits.id));
+    const [habits, today] = yield* Effect.all(
+      [
+        db.select().from(Habits).where(eq(Habits.userId, userId)).orderBy(asc(Habits.createdAt), asc(Habits.id)),
+        userToday(db, userId),
+      ],
+      { concurrency: "unbounded" },
+    );
     const ids = habits.map((h) => h.id);
-    const today = yield* userToday(db, userId);
-    const pauses = yield* loadPauses(db, ids);
-    const checkins = yield* loadCheckins(db, userId, ids);
+    const [pauses, checkins] = yield* Effect.all([loadPauses(db, ids), loadCheckins(db, userId, ids)], {
+      concurrency: "unbounded",
+    });
     return habits.map((habit) => habitSummary(habit, pauses.get(habit.id) ?? [], checkins.get(habit.id) ?? [], today));
   }).pipe(orDieOnDbError);
 });

@@ -11,12 +11,17 @@ import { Day, GetUpcomingInput, Upcoming, UpcomingDay } from "./model.ts";
 
 export const getDay = Effect.fn("getDay")(function* (userId: string, date: LocalDate) {
   const day = yield* decodeInput(LocalDate)(date);
-  const [tasks, unscheduled, habits, goals, sessions, notesCount] = yield* Effect.all(
+  const [tasks, unscheduled, [habits, goals], sessions, notesCount] = yield* Effect.all(
     [
       listTasksForDay(userId, day),
       listUnscheduledTasks(userId, { settledOn: day }),
-      listHabitsForDay(userId, day),
-      listGoalsForDay(userId, day),
+      getSettings(userId).pipe(
+        Effect.flatMap(({ timeZone }) =>
+          Effect.all([listHabitsForDay(userId, day, timeZone), listGoalsForDay(userId, day, timeZone)], {
+            concurrency: "unbounded",
+          }),
+        ),
+      ),
       listSessionsForDay(userId, day),
       countNotesForDay(userId, day),
     ],
