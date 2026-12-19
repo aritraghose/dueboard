@@ -45,6 +45,7 @@ import {
 import { MemoryStore } from "./memory.ts";
 import { type JobContext, MemoryJobs } from "./memory-jobs.ts";
 import { DAILY_JOB_CAP, DEV_DAILY_JOB_CAP, estimateTokens, SETTLE_MS } from "./memory-rules.ts";
+import { MEMORY_JOB_RETRY_S, type MemoryJobNext, MemoryJobSchedule } from "./memory-schedule.ts";
 import { PERSONA } from "./persona.ts";
 import { type CheckInOutcome, ProactiveStore } from "./proactive.ts";
 import {
@@ -162,8 +163,7 @@ export class TiboAgent extends Agent<AgentEnv> {
   private attachmentStore: AttachmentStore | undefined;
   private activityStore: ActivityLog | undefined;
   private frameCounts = new Map<string, { windowStart: number; count: number }>();
-  private memoryJobRunning = false;
-  private memoryJobOwed = false;
+  private readonly memoryJobs = new MemoryJobSchedule(this, { continueSeconds: MEMORY_JOB_CONTINUE_S });
   private readonly freshMemories: JobContext["fresh"] = [];
   private running = false;
   private owed = false;
@@ -238,7 +238,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     return this.env.TIBO_DEV === "true";
   }
 
-  onStart() {
+  async onStart() {
     void this.thread;
     void this.actions;
     void this.memory;
@@ -251,6 +251,8 @@ export class TiboAgent extends Agent<AgentEnv> {
     void this.files
       .pruneOrphans(Date.now())
       .catch((error: unknown) => console.error("Pruning unsent files failed", error));
+    // Older builds could stack many memory-job alarms; keep only the earliest.
+    await this.memoryJobs.dedupe().catch((error: unknown) => console.error("Tidying memory-job alarms failed", error));
   }
 
   validateStateChange(_next: unknown, source: Connection | "server") {
@@ -497,7 +499,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       return Response.json({
         stats: this.memory.stats(),
         vectorsInIndex: index ? { count: index.vectorCount, processedUpTo: index.processedUpToDatetime } : null,
-        running: this.memoryJobRunning,
+        running: this.memoryJobs.running,
         summaries: (["year", "month", "week", "day"] as const).map((level) => ({
           level,
           latest: this.memory.latestSummaries(level, 50).map(({ periodStart, text }) => ({ periodStart, text })),
@@ -717,27 +719,20 @@ export class TiboAgent extends Agent<AgentEnv> {
     });
   }
 
-  private async scheduleMemoryJobs(delaySeconds: number, reason: string) {
-    const at = Date.now() + delaySeconds * 1000;
-    await this.schedule(
-      new Date(at),
-      "runMemoryJobs",
-      { reason, minute: Math.floor(at / 60_000) },
-      { idempotent: true },
-    );
+  private scheduleMemoryJobs(delaySeconds: number, reason: string) {
+    return this.memoryJobs.request(delaySeconds, reason);
   }
 
-  async runMemoryJobs(_payload?: { reason: string; minute: number }) {
-    if (this.memoryJobRunning) {
-      this.memoryJobOwed = true;
-      return;
+  async runMemoryJobs(_payload?: { reason: string }) {
+    const run = await this.memoryJobs.start(() => this.memoryJobRun());
+    if (run) {
+      void this.keepAliveWhile(() =>
+        run.finished.catch((error: unknown) => console.error("Scheduling memory jobs failed", this.name, error)),
+      );
     }
-    this.memoryJobRunning = true;
-    await this.scheduleMemoryJobs(15 * 60, "watchdog");
-    void this.keepAliveWhile(() => this.memoryJobRun());
   }
 
-  private async memoryJobRun() {
+  private async memoryJobRun(): Promise<MemoryJobNext> {
     let memoryAct: Activity | undefined;
     let memoryStep: Activity | undefined;
     try {
@@ -785,27 +780,25 @@ export class TiboAgent extends Agent<AgentEnv> {
       }
       if (this.dev) console.log("Tibo memory job", this.name, outcome, this.memory.stats());
 
+      // One follow-up at most; a later chat turn can still pull it earlier.
       const tomorrow = startOfDayIn(timeZone, addDays(dayIn(timeZone, now), 1)) + DAY_END_GRACE_MS;
-      if (outcome.outOfBudget) {
-        await this.scheduleMemoryJobs((tomorrow - Date.now()) / 1000, "budget");
-      } else if (outcome.more || this.memoryJobOwed) {
-        await this.scheduleMemoryJobs(MEMORY_JOB_CONTINUE_S, "continue");
-      } else if (this.thread.countAfter(this.memory.getNumber("summarized_seq")) > 0) {
+      if (outcome.outOfBudget) return { delaySeconds: (tomorrow - Date.now()) / 1000, reason: "budget" };
+      if (outcome.more || this.memoryJobs.owed) return { delaySeconds: MEMORY_JOB_CONTINUE_S, reason: "continue" };
+      if (this.thread.countAfter(this.memory.getNumber("summarized_seq")) > 0) {
         const last = this.thread.latest(1).messages[0];
         const settle = (last?.createdAt ?? Date.now()) + SETTLE_MS + 60_000;
         const unread = Math.min(this.memory.getNumber("chunked_seq"), this.memory.getNumber("extracted_seq"));
+        // The settle run schedules dayEnd itself if summaries are still owed.
         if (settle > Date.now() && this.thread.countAfter(unread) > 0) {
-          await this.scheduleMemoryJobs((settle - Date.now()) / 1000, "settle");
+          return { delaySeconds: (settle - Date.now()) / 1000, reason: "settle" };
         }
-        await this.scheduleMemoryJobs((tomorrow - Date.now()) / 1000, "dayEnd");
+        return { delaySeconds: (tomorrow - Date.now()) / 1000, reason: "dayEnd" };
       }
+      return null;
     } catch (error) {
       console.error("Tibo memory job failed", this.name, error);
       memoryAct?.end("failed");
-      await this.scheduleMemoryJobs(10 * 60, "retry");
-    } finally {
-      this.memoryJobRunning = false;
-      this.memoryJobOwed = false;
+      return { delaySeconds: MEMORY_JOB_RETRY_S, reason: "retry" };
     }
   }
 
