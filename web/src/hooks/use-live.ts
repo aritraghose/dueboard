@@ -5,6 +5,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClient } from "../rpc-client.ts";
+import { useIdlePoll } from "./use-idle-poll.ts";
 import { useRun } from "./use-tasks.ts";
 
 const LIVE_KEYS = ["live", "tasks", "habits", "goals", "sessions", "notes", "social"];
@@ -113,27 +114,5 @@ export function usePath() {
 export function useLivePolling() {
   const run = useRun();
   const reload = useCallback(() => void run(Reactivity.invalidate(["live"])), [run]);
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined;
-    let lastPoll = Date.now();
-    const poll = () => {
-      lastPoll = Date.now();
-      reload();
-    };
-    const start = () => {
-      clearInterval(timer);
-      timer = setInterval(poll, POLL_MS);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") return clearInterval(timer);
-      if (Date.now() - lastPoll >= POLL_MS) poll();
-      start();
-    };
-    if (document.visibilityState === "visible") start();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [reload]);
+  useIdlePoll(reload, POLL_MS);
 }

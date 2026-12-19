@@ -4,21 +4,33 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { useCallback, useEffect, useRef } from "react";
 import { ApiClient } from "../rpc-client.ts";
+import { useIdlePoll } from "./use-idle-poll.ts";
 import { useRun } from "./use-tasks.ts";
 
-const NOTIFICATIONS = ["notifications"];
-const KEYS = ["notifications", "social"];
-const POLL_MS = 60_000;
+const UNSEEN_KEY = "notifications:unseen";
+const LIST_KEY = "notifications:list";
+const ALL_NOTIFICATIONS = [UNSEEN_KEY, LIST_KEY];
+const LIST_KEYS = [LIST_KEY, "social"];
+const UNSEEN_KEYS = [UNSEEN_KEY, "social"];
+const POLL_MS = 90_000;
 
-const listAtom = ApiClient.query("ListNotifications", undefined, { reactivityKeys: KEYS });
-const unseenAtom = ApiClient.query("GetUnseenNotifications", undefined, { reactivityKeys: KEYS });
+const listAtom = ApiClient.query("ListNotifications", undefined, { reactivityKeys: LIST_KEYS });
+const unseenAtom = ApiClient.query("GetUnseenNotifications", undefined, { reactivityKeys: UNSEEN_KEYS });
 
 export function useNotifications() {
   const run = useRun();
   const result = useAtomValue(listAtom);
+  const unseen = useUnseenNotifications();
   const last = useRef<readonly NotificationItem[] | undefined>(undefined);
   if (AsyncResult.isSuccess(result)) last.current = result.value;
-  const reload = useCallback(() => void run(Reactivity.invalidate(NOTIFICATIONS)), [run]);
+
+  const prevUnseen = useRef(unseen);
+  useEffect(() => {
+    if (unseen > prevUnseen.current) void run(Reactivity.invalidate([LIST_KEY]));
+    prevUnseen.current = unseen;
+  }, [unseen, run]);
+
+  const reload = useCallback(() => void run(Reactivity.invalidate(ALL_NOTIFICATIONS)), [run]);
   return {
     items: last.current,
     failed: !last.current && AsyncResult.isFailure(result),
@@ -38,7 +50,9 @@ export function useMarkNotificationsSeen() {
   return useCallback(
     () =>
       run(
-        ApiClient.use((client) => client("MarkNotificationsSeen", undefined)).pipe(Reactivity.mutation(NOTIFICATIONS)),
+        ApiClient.use((client) => client("MarkNotificationsSeen", undefined)).pipe(
+          Reactivity.mutation(ALL_NOTIFICATIONS),
+        ),
       ),
     [run],
   );
@@ -46,28 +60,7 @@ export function useMarkNotificationsSeen() {
 
 export function NotificationsSync() {
   const run = useRun();
-  useEffect(() => {
-    const poll = () => {
-      lastPoll = Date.now();
-      void run(Reactivity.invalidate(NOTIFICATIONS));
-    };
-    let lastPoll = Date.now();
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const start = () => {
-      clearInterval(timer);
-      timer = setInterval(poll, POLL_MS);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") return clearInterval(timer);
-      if (Date.now() - lastPoll >= POLL_MS) poll();
-      start();
-    };
-    if (document.visibilityState === "visible") start();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [run]);
+  const poll = useCallback(() => void run(Reactivity.invalidate([UNSEEN_KEY])), [run]);
+  useIdlePoll(poll, POLL_MS);
   return null;
 }
