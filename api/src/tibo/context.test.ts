@@ -126,6 +126,40 @@ describe("buildTurnContext's budget", () => {
     const context = buildTurnContext({ persona: "persona", profile, now, recent: thread, budget: 10 });
     expect(context.sizes.recentMessages).toBe(MIN_RECENT_MESSAGES);
   });
+
+  test("keeps the system prompt byte-identical across minutes and changing turn sections", () => {
+    const story = { title: "The story so far", body: "Earlier summary." };
+    const recent = [
+      message({ id: "u1", role: "user", body: "hi" }),
+      message({ id: "t1", role: "tibo", body: "Hey!" }),
+      message({ id: "u2", role: "user", body: "what's on today?" }),
+    ];
+    const first = buildTurnContext({
+      persona: "persona",
+      profile,
+      now: new Date("2026-11-04T12:00:00Z"),
+      recent,
+      sections: [story],
+      turnSections: [{ title: "The user's day", body: "1 open task" }],
+    });
+    const second = buildTurnContext({
+      persona: "persona",
+      profile,
+      now: new Date("2026-11-04T12:05:00Z"),
+      recent,
+      sections: [story],
+      turnSections: [{ title: "The user's day", body: "0 open tasks" }],
+    });
+    expect(first.system).toBe(second.system);
+    expect(first.system).toContain("## The story so far");
+    expect(first.system).not.toContain("## Right now");
+    expect(first.system).not.toContain("## The user's day");
+    expect(first.messages.slice(0, -1)).toEqual(second.messages.slice(0, -1));
+    expect(first.messages.at(-1)?.content).toContain("## Right now");
+    expect(first.messages.at(-1)?.content).toContain("1 open task");
+    expect(first.messages.at(-1)?.content).toContain("what's on today?");
+    expect(second.messages.at(-1)?.content).toContain("0 open tasks");
+  });
 });
 
 describe("pictures in the context", () => {

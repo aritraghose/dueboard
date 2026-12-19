@@ -946,9 +946,11 @@ export class TiboAgent extends Agent<AgentEnv> {
       };
       const refs = new MemoryRefs();
       const memories = await recallMemories(recall, [event.body, ...focus.items].join("\n"));
-      const sections = [
+      const sections = [storySection(this.memory, today)].filter(
+        (section): section is ContextSection => section !== null,
+      );
+      const turnSections = [
         board ? todaySnapshot({ ...board, timeZone: context.timeZone }) : null,
-        storySection(this.memory, today),
         memoriesSection(memories, refs, context.timeZone),
         checkInSection(focus),
       ].filter((section): section is ContextSection => section !== null);
@@ -958,6 +960,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         now,
         recent: this.thread.latest(RECENT_WINDOW).messages,
         sections,
+        turnSections,
       });
       await this.reply(turnId, context.model, turnContext, null, {}, new TurnLedger(), act);
       act.end();
@@ -1161,7 +1164,8 @@ export class TiboAgent extends Agent<AgentEnv> {
         profile,
         now,
         recent,
-        sections: [snapshot, story, remembered].filter((section): section is ContextSection => section !== null),
+        sections: [story].filter((section): section is ContextSection => section !== null),
+        turnSections: [snapshot, remembered].filter((section): section is ContextSection => section !== null),
         fileNote: (id) => this.files.notes([id]).get(id)?.note ?? null,
       });
       const context = {
@@ -1816,7 +1820,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           profile,
           now: new Date(),
           recent: this.thread.latest(RELAY_TURN_WINDOW).messages,
-          sections: [kind === "deliver" ? deliverySection(relay) : outcomeSection(relay)],
+          turnSections: [kind === "deliver" ? deliverySection(relay) : outcomeSection(relay)],
         });
         answered = await this.reply(turnId, profile.model, context, null, {}, new TurnLedger(), act);
       } catch (error) {

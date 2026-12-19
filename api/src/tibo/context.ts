@@ -27,7 +27,10 @@ export interface TurnInputs {
   readonly profile: TiboProfile;
   readonly now: Date;
   readonly recent: readonly TiboMessage[];
+  /** Stable sections placed in the system prompt so the prefix stays cacheable across turns. */
   readonly sections?: readonly ContextSection[];
+  /** Dynamic per-turn sections attached to the final user turn instead of busting the system cache. */
+  readonly turnSections?: readonly ContextSection[];
   readonly budget?: number;
   readonly fileNote?: (attachmentId: string) => string | null;
 }
@@ -66,33 +69,47 @@ export const buildTurnContext = ({
   now,
   recent,
   sections = [],
+  turnSections = [],
   budget = CONTEXT_BUDGET_TOKENS,
   fileNote = () => null,
 }: TurnInputs): TurnContext => {
-  const facts: ContextSection = {
-    title: "Right now",
-    body: [
-      `The user's first name is ${profile.firstName}.`,
-      `It's ${formatNow(now, profile.timeZone)} for them (${profile.timeZone}).`,
-    ].join("\n"),
+  const about: ContextSection = {
+    title: "About the user",
+    body: [`The user's first name is ${profile.firstName}.`, `Their time zone is ${profile.timeZone}.`].join("\n"),
   };
-  const blocks = [facts, ...sections].map(({ title, body }) => ({ title, text: `## ${title}\n${body}` }));
-  const system = [persona, ...blocks.map((block) => block.text)].join("\n\n");
+  const rightNow: ContextSection = {
+    title: "Right now",
+    body: `It's ${formatNow(now, profile.timeZone)} for them (${profile.timeZone}).`,
+  };
+  const toBlock = ({ title, body }: ContextSection) => ({ title, text: `## ${title}\n${body}` });
+  const staticBlocks = [about, ...sections].map(toBlock);
+  const dynamicBlocks = [rightNow, ...turnSections].map(toBlock);
+  const turnPrefix = `[App context for this turn, not written by the user]\n${dynamicBlocks.map((block) => block.text).join("\n\n")}`;
 
-  const room = budget - estimateTokens(system);
+  let system = [persona, ...staticBlocks.map((block) => block.text)].join("\n\n");
+  const room = budget - estimateTokens(system) - estimateTokens(turnPrefix);
   let window = recent;
   let messages = toModelMessages(window, fileNote);
   while (window.length > MIN_RECENT_MESSAGES && messageTokens(messages) > room) {
     window = window.slice(Math.min(Math.ceil(window.length * 0.1), window.length - MIN_RECENT_MESSAGES));
     messages = toModelMessages(window, fileNote);
   }
+
+  const last = messages.at(-1);
+  if (last && last.role === "user" && typeof last.content === "string") {
+    messages = [...messages.slice(0, -1), { role: "user", content: `${turnPrefix}\n\n${last.content}` }];
+  } else {
+    system = [system, ...dynamicBlocks.map((block) => block.text)].join("\n\n");
+  }
+
   const recentTokens = messageTokens(messages);
+  const allBlocks = [...staticBlocks, ...dynamicBlocks];
   return {
     system,
     messages,
     sizes: {
       persona: estimateTokens(persona),
-      sections: Object.fromEntries(blocks.map((block) => [block.title, estimateTokens(block.text)])),
+      sections: Object.fromEntries(allBlocks.map((block) => [block.title, estimateTokens(block.text)])),
       recent: recentTokens,
       recentMessages: window.length,
       dropped: recent.length - window.length,
