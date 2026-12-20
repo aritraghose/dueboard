@@ -6,10 +6,16 @@ import type { DomainBinding, RelaySyncJson, TiboEventJson } from "../domain-clie
 import { dispatchJobBatch, type QueueMessageLike } from "./dispatch.ts";
 import { createDefaultJobRegistry } from "./handlers.ts";
 import type { BgLogEntry, BgLogSink } from "./log.ts";
+import { createJobRegistry } from "./registry.ts";
 import { decideTick, tickBucketAt } from "./scheduler-rules.ts";
-import { JobSchedulerStore, type SqlStorageLike, type SqlValue } from "./scheduler-store.ts";
+import {
+  createSchedulerDispatchStores,
+  JobSchedulerStore,
+  type SqlStorageLike,
+  type SqlValue,
+} from "./scheduler-store.ts";
 import { runScheduledSweep, tiboEventsIdempotencyKey } from "./sweep.ts";
-import type { JobEnvelope, TiboJobTarget } from "./types.ts";
+import { createJobEnvelope, type JobEnvelope, type JobHandler, type TiboJobTarget } from "./types.ts";
 
 function sqliteAdapter(): SqlStorageLike {
   const db = new Database(":memory:");
@@ -389,5 +395,116 @@ describe("maintenance job handlers and idempotent re-delivery", () => {
         expect(block.includes("DomainWorker")).toBe(false);
       }
     }
+  });
+});
+
+describe("persistent JobScheduler cap and idempotency stores", () => {
+  const noopTiboAgent = async (): Promise<TiboJobTarget> => ({
+    deliverEvents: async () => ({ ok: true as const }),
+    relaySync: async () => ({ ok: true }),
+    wipe: async () => ({ ok: true }),
+  });
+
+  test("daily cap and idempotency persist across separate dispatchJobBatch calls", async () => {
+    const store = makeSchedulerStore();
+    let runs = 0;
+    const handler: JobHandler<"glance.refresh"> = {
+      type: "glance.refresh",
+      touchesNeon: true,
+      maxPerUserPerDay: 2,
+      run: async () => {
+        runs++;
+        return { status: "done" };
+      },
+    };
+    const registry = createJobRegistry([handler]);
+    const logs = makeLogCollector();
+    const nowMs = Date.parse("2026-12-20T10:00:00.000Z");
+
+    const makeGlance = (n: number, key = `glance:u1:${n}`) =>
+      makeMessage(
+        createJobEnvelope({
+          type: "glance.refresh",
+          userId: "u1",
+          payload: { window: `2026-12-20T0${n}:00Z` },
+          idempotencyKey: key,
+          enqueuedAt: nowMs - 1000,
+        }),
+      );
+
+    // First Worker instance / dispatch call runs 2 jobs (hitting cap of 2).
+    const firstBatch = [makeGlance(1), makeGlance(2)];
+    const firstStores = createSchedulerDispatchStores(store);
+    const firstRes = await dispatchJobBatch(
+      { queue: "jobs", messages: firstBatch },
+      {
+        registry,
+        enqueue: async () => {},
+        getTiboAgent: noopTiboAgent,
+        capStore: firstStores.capStore,
+        idempotencyStore: firstStores.idempotencyStore,
+        logSink: logs.sink,
+        now: () => nowMs,
+      },
+    );
+    expect(firstRes.results.map((r) => r.outcome)).toEqual(["done", "done"]);
+    expect(runs).toBe(2);
+
+    // Second separate dispatch call (fresh store wrapper, same JobScheduler SQLite) sees the persisted cap & completed key.
+    const dupMsg = makeGlance(1, "glance:u1:1");
+    const cappedMsg = makeGlance(3, "glance:u1:3");
+    const secondStores = createSchedulerDispatchStores(store);
+    const secondRes = await dispatchJobBatch(
+      { queue: "jobs", messages: [dupMsg, cappedMsg] },
+      {
+        registry,
+        enqueue: async () => {},
+        getTiboAgent: noopTiboAgent,
+        capStore: secondStores.capStore,
+        idempotencyStore: secondStores.idempotencyStore,
+        logSink: logs.sink,
+        now: () => nowMs + 60_000,
+      },
+    );
+
+    expect(runs).toBe(2);
+    expect(dupMsg.acked).toBe(true);
+    expect(cappedMsg.acked).toBe(true);
+    expect(secondRes.results.map((r) => r.outcome)).toEqual(["skipped", "skipped"]);
+    expect(logs.entries[2]?.entry).toMatchObject({ event: "bg.job", outcome: "skipped", reason: "duplicate" });
+    expect(logs.entries[3]?.entry).toMatchObject({ event: "bg.job", outcome: "skipped", reason: "daily_cap" });
+  });
+
+  test("prunes caps older than 2 days and completed_jobs older than 14 days on maintenance ticks only", () => {
+    const store = makeSchedulerStore();
+    const tickMs = Date.parse("2026-12-20T06:00:00.000Z");
+    const dayMs = 24 * 60 * 60_000;
+
+    // Seed daily caps: 3 days old (prune), 2 days old (keep), 1 day old (keep), today (keep).
+    store.incrementDailyCap("u1", "proactive.checkin", "2026-12-17");
+    store.incrementDailyCap("u1", "proactive.checkin", "2026-12-18");
+    store.incrementDailyCap("u1", "proactive.checkin", "2026-12-19");
+    store.incrementDailyCap("u1", "proactive.checkin", "2026-12-20");
+
+    // Seed completed jobs: >14 days old (prune), <=14 days old (keep).
+    store.markJobCompleted("old-job", tickMs - 14 * dayMs - 1);
+    store.markJobCompleted("boundary-job", tickMs - 14 * dayMs);
+    store.markJobCompleted("recent-job", tickMs - dayMs);
+
+    // Non-maintenance tick (05:30 UTC) does NOT prune.
+    store.claimTick(Date.parse("2026-12-20T05:30:00.000Z"));
+    expect(store.getDailyCapCount("u1", "proactive.checkin", "2026-12-17")).toBe(1);
+    expect(store.hasCompletedJob("old-job")).toBe(true);
+
+    // Maintenance tick (06:00 UTC) prunes stale rows and preserves recent rows.
+    const plan = store.claimTick(tickMs);
+    expect(plan.runMaintenance).toBe(true);
+    expect(store.getDailyCapCount("u1", "proactive.checkin", "2026-12-17")).toBe(0);
+    expect(store.getDailyCapCount("u1", "proactive.checkin", "2026-12-18")).toBe(1);
+    expect(store.getDailyCapCount("u1", "proactive.checkin", "2026-12-19")).toBe(1);
+    expect(store.getDailyCapCount("u1", "proactive.checkin", "2026-12-20")).toBe(1);
+    expect(store.hasCompletedJob("old-job")).toBe(false);
+    expect(store.hasCompletedJob("boundary-job")).toBe(true);
+    expect(store.hasCompletedJob("recent-job")).toBe(true);
   });
 });

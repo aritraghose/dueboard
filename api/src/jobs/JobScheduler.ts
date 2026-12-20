@@ -4,6 +4,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { AgentEnv } from "../AgentWorker.ts";
 import type { TickPlan } from "./scheduler-rules.ts";
 import { JobSchedulerStore, type SchedulerStatus } from "./scheduler-store.ts";
+import type { JobType } from "./types.ts";
 
 export const JOB_SCHEDULER_NAME = "global";
 
@@ -22,6 +23,22 @@ export class JobScheduler extends DurableObject<AgentEnv> {
 
   releaseMaintenance(bucketKey: string): void {
     this.store.releaseMaintenance(bucketKey);
+  }
+
+  getDailyCapCount(userId: string, jobType: JobType, day: string): number {
+    return this.store.getDailyCapCount(userId, jobType, day);
+  }
+
+  incrementDailyCap(userId: string, jobType: JobType, day: string): void {
+    this.store.incrementDailyCap(userId, jobType, day);
+  }
+
+  hasCompletedJob(idempotencyKey: string): boolean {
+    return this.store.hasCompletedJob(idempotencyKey);
+  }
+
+  markJobCompleted(idempotencyKey: string, completedAtMs: number): void {
+    this.store.markJobCompleted(idempotencyKey, completedAtMs);
   }
 
   getStatus(): SchedulerStatus {
