@@ -108,6 +108,7 @@ export class NotificationItem extends Schema.Class<NotificationItem>("Notificati
 
 export class NotificationsUnseen extends Schema.Class<NotificationsUnseen>("NotificationsUnseen")({
   count: Schema.Number,
+  tiboUnread: Schema.Boolean,
 }) {}
 
 export class ConnectionRequestNotFound extends Schema.TaggedError<ConnectionRequestNotFound>()(

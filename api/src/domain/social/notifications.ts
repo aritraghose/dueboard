@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, isNotNull, isNull, not, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, not, or, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
-import { ConnectionRequests, Notifications } from "../../schema.ts";
+import { ConnectionRequests, Notifications, UserSettings } from "../../schema.ts";
 import { AuthUsers } from "../core/auth-users.ts";
 import { Database, type Executor, newId, orDieOnDbError } from "../core/database.ts";
 import {
@@ -87,15 +87,24 @@ export const listNotifications = Effect.fn("listNotifications")(function* (userI
 
 export const countUnseenNotifications = Effect.fn("countUnseenNotifications")(function* (userId: string) {
   const db = yield* Database;
-  const rows = yield* db
+  const unseen = db
     .select({ id: Notifications.id })
     .from(Notifications)
     .innerJoin(AuthUsers, eq(AuthUsers.id, Notifications.actorId))
     .innerJoin(ConnectionRequests, eq(ConnectionRequests.id, Notifications.requestId))
     .where(and(shownTo(userId), isNull(Notifications.seenAt)))
-    .limit(NOTIFICATIONS_UNSEEN_CAP)
+    .limit(NOTIFICATIONS_UNSEEN_CAP);
+  const [row] = yield* db
+    .select({
+      tiboUnread: sql<boolean>`coalesce((select ${UserSettings.tiboUnread} from ${UserSettings} where ${eq(UserSettings.userId, userId)}), false)`,
+      count: sql<number>`(select count(*)::int from (${unseen}) as unseen)`,
+    })
+    .from(sql`(select 1) as _`)
     .pipe(orDieOnDbError);
-  return new NotificationsUnseen({ count: rows.length });
+  return new NotificationsUnseen({
+    count: Number(row?.count ?? 0),
+    tiboUnread: Boolean(row?.tiboUnread),
+  });
 });
 
 export const markNotificationsSeen = Effect.fn("markNotificationsSeen")(function* (userId: string) {
