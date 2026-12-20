@@ -103,6 +103,7 @@ export interface DomainBinding {
   tiboProactive(userId: string): Promise<TiboProactiveContext>;
   tiboSetUnread(userId: string, unread: boolean): Promise<{ ok: true }>;
   tiboLastActive(userId: string): Promise<{ lastActiveAt: number | null }>;
+  tiboLastActiveBatch(userIds: readonly string[]): Promise<{ lastActiveByUser: Record<string, number | null> }>;
   pendingTiboEvents(): Promise<{ events: TiboEventJson[] }>;
   tiboEventsDone(ids: readonly string[]): Promise<{ ok: true }>;
   pendingWipes(): Promise<{ userIds: string[] }>;

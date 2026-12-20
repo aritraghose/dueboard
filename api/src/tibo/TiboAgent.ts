@@ -15,6 +15,9 @@ import {
   tiboClient,
   usageClient,
 } from "../domain-client.ts";
+import { JOB_SCHEDULER_NAME, type JobScheduler } from "../jobs/JobScheduler.ts";
+import { proactiveRegistrationOf } from "../jobs/scheduler-rules.ts";
+import type { JobPayloads, ProactiveCheckInJobResult } from "../jobs/types.ts";
 import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
 import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
@@ -32,7 +35,7 @@ import {
 import { AttachmentStore, fileContent } from "./attachments.ts";
 import { BUBBLE_DELIMITER, BubbleSplitter, reactionLine, reactionOf, typingDelayMs } from "./bubbles.ts";
 import { buildTurnContext, type ContextSection, RECENT_WINDOW, type TurnContext, withFiles } from "./context.ts";
-import { addDays, dayIn, instantIn, startOfDayIn } from "./dates.ts";
+import { addDays, dayIn, startOfDayIn } from "./dates.ts";
 import { devSeedThread } from "./dev-seed.ts";
 import {
   IMAGE_REFUSAL_TEXT,
@@ -50,19 +53,16 @@ import { PERSONA } from "./persona.ts";
 import { type CheckInOutcome, ProactiveStore } from "./proactive.ts";
 import {
   type CheckInFocus,
+  cancelLegacyProactiveAlarms,
   checkInFocus,
   checkInSection,
   type GateInput,
   gate,
-  nextSlot,
-  PLAN_GRACE_MS,
   PROACTIVE_KINDS,
   type ProactiveKind,
-  type ProactiveSlot,
   parsePlanFingerprint,
   planFingerprint,
   resolveLocalGate,
-  SCHEDULED_KINDS,
   type SkipReason,
   slotStillPlanned,
   slotTime,
@@ -241,6 +241,11 @@ export class TiboAgent extends Agent<AgentEnv> {
     return this.env.TIBO_DEV === "true";
   }
 
+  private jobScheduler(): DurableObjectStub<JobScheduler> {
+    const ns = this.env.JobScheduler as unknown as DurableObjectNamespace<JobScheduler>;
+    return ns.get(ns.idFromName(JOB_SCHEDULER_NAME));
+  }
+
   async onStart() {
     void this.thread;
     void this.actions;
@@ -256,6 +261,15 @@ export class TiboAgent extends Agent<AgentEnv> {
       .catch((error: unknown) => console.error("Pruning unsent files failed", error));
     // Older builds could stack many memory-job alarms; keep only the earliest.
     await this.memoryJobs.dedupe().catch((error: unknown) => console.error("Tidying memory-job alarms failed", error));
+    // Cancel leftover per-user proactive alarms once now that check-ins run on JobScheduler.
+    await cancelLegacyProactiveAlarms(this, {
+      get: () => this.proactive.get("proactive_alarms_migrated"),
+      set: (value) => this.proactive.set("proactive_alarms_migrated", value),
+    }).catch((error: unknown) => console.error("Cancelling legacy proactive alarms failed", error));
+    // Register active opted-in users from cached settings without waking Neon.
+    void this.syncProactiveFromCache().catch((error: unknown) =>
+      console.error("Registering proactive schedule on start failed", error),
+    );
   }
 
   validateStateChange(_next: unknown, source: Connection | "server") {
@@ -263,7 +277,8 @@ export class TiboAgent extends Agent<AgentEnv> {
   }
 
   onConnect(connection: Connection, _ctx: ConnectionContext) {
-    this.proactive.set("last_seen_at", Date.now());
+    const now = Date.now();
+    this.proactive.set("last_seen_at", now);
     let readSeq = this.proactive.getNumber("read_seq");
     if (readSeq === null) {
       readSeq = this.thread.lastSeq();
@@ -280,7 +295,13 @@ export class TiboAgent extends Agent<AgentEnv> {
     });
     if (!unread) this.syncUnread(false);
     if (this.proactive.get("proactive_plan") === null) {
-      void this.planProactive().catch((error: unknown) => console.error("Planning check-ins failed", error));
+      void this.syncProactiveRegistration().catch((error: unknown) =>
+        console.error("Syncing check-in registration failed", error),
+      );
+    } else {
+      void this.syncProactiveFromCache(now).catch((error: unknown) =>
+        console.error("Refreshing check-in registration failed", error),
+      );
     }
   }
 
@@ -370,6 +391,9 @@ export class TiboAgent extends Agent<AgentEnv> {
 
   async wipe() {
     for (const connection of this.getConnections()) connection.close(4000, "Account deleted");
+    await this.jobScheduler()
+      .unregisterProactiveUser(this.name)
+      .catch((error: unknown) => console.error("Unregistering wiped user failed", error));
     await this.deleteAllVectors();
     await this.files.deleteAll();
     await this.destroy();
@@ -484,7 +508,13 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (action === "image" && request.method === "POST") return this.devImage(request);
     if (action === "check-in" && request.method === "POST") return this.devCheckIn(request);
     if (action === "check-ins" && request.method === "GET") return this.devCheckIns();
-    if (action === "alarm" && request.method === "POST") return this.devAlarm(request);
+    if (action === "sync" && request.method === "POST") {
+      await this.syncProactiveRegistration();
+      return Response.json({
+        plan: JSON.parse(this.proactive.get("proactive_plan") ?? "null"),
+        scheduled: await this.jobScheduler().getProactiveUser(this.name),
+      });
+    }
     if (action === "relay-expire" && request.method === "POST") {
       const relayId = new URL(request.url).searchParams.get("id") ?? "";
       const result = await relayClient(this.env.DOMAIN, this.name).expireNow(relayId);
@@ -650,20 +680,6 @@ export class TiboAgent extends Agent<AgentEnv> {
     return Response.json({ outcome, sentToday: this.proactive.sentOn(day) });
   }
 
-  private async devAlarm(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    const kind = url.searchParams.get("kind") as ProactiveSlot["kind"] | null;
-    const time = url.searchParams.get("at") ?? "";
-    if (!kind || !(SCHEDULED_KINDS as readonly string[]).includes(kind) || !/^\d{2}:\d{2}$/.test(time)) {
-      return Response.json({ error: `kind is one of ${SCHEDULED_KINDS.join(", ")}; at is HH:MM` }, { status: 400 });
-    }
-    const context = await tiboClient(this.env.DOMAIN).proactive(this.name);
-    const day = dayIn(context.timeZone, new Date());
-    const slot: ProactiveSlot = { kind, day, at: instantIn(context.timeZone, day, time), dev: true };
-    await this.armSlot(slot);
-    return Response.json({ armed: { ...slot, firesAt: new Date(slot.at).toISOString() } });
-  }
-
   private async devPeer(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const userId = url.searchParams.get("user") ?? "";
@@ -712,9 +728,11 @@ export class TiboAgent extends Agent<AgentEnv> {
   private async devCheckIns(): Promise<Response> {
     const lastSeenAt = this.proactive.getNumber("last_seen_at");
     const lastMessageAt = this.thread.lastMessageAt();
+    const scheduler = this.jobScheduler();
     return Response.json({
       plan: JSON.parse(this.proactive.get("proactive_plan") ?? "null"),
-      armed: await this.armedSlots(),
+      scheduled: await scheduler.getProactiveUser(this.name).catch(() => null),
+      schedulerStatus: await scheduler.getStatus().catch(() => null),
       log: this.proactive.recent(30),
       lastSeenAt: lastSeenAt === null ? null : new Date(lastSeenAt).toISOString(),
       lastMessageAt: lastMessageAt === null ? null : new Date(lastMessageAt).toISOString(),
@@ -817,59 +835,53 @@ export class TiboAgent extends Agent<AgentEnv> {
     }
   }
 
-  private async cancelProactiveSlots(keepScheduleId?: string) {
-    for (const schedule of await this.listSchedules()) {
-      if (schedule.callback === "proactiveFire" && schedule.id !== keepScheduleId) {
-        await this.cancelSchedule(schedule.id);
-      }
+  private async syncProactiveFromCache(now = Date.now()) {
+    const cached = parsePlanFingerprint(this.proactive.get("proactive_plan"));
+    if (!cached) return;
+    const decision = proactiveRegistrationOf({
+      userId: this.name,
+      timeZone: cached.timeZone,
+      settings: cached,
+      lastActiveAt: this.proactive.getNumber("last_seen_at"),
+      nowMs: now,
+    });
+    const scheduler = this.jobScheduler();
+    if (decision.action === "register") {
+      await scheduler.registerProactiveUser(decision.user);
+    } else if (decision.reason === "opt_out") {
+      await scheduler.unregisterProactiveUser(this.name);
     }
   }
 
-  private async planProactive(given?: TiboProactiveContext, firing?: { slot: ProactiveSlot; scheduleId: string }) {
+  private async syncProactiveRegistration(given?: TiboProactiveContext) {
     const context = given ?? (await tiboClient(this.env.DOMAIN).proactive(this.name));
     this.memory.set("time_zone", context.timeZone);
     this.memory.set("first_name", context.firstName);
-    await this.cancelProactiveSlots(firing?.scheduleId);
-    const now = Date.now();
-    for (const kind of SCHEDULED_KINDS) {
-      const time = slotTime(kind, context.proactive);
-      if (!time) continue;
-      await this.armSlot(
-        firing?.slot.kind === kind
-          ? nextSlot(kind, context.timeZone, time, Math.max(now, firing.slot.at))
-          : nextSlot(kind, context.timeZone, time, now, PLAN_GRACE_MS),
-      );
+    const localLastSeen = this.proactive.getNumber("last_seen_at");
+    const effectiveLastActive = maxTimestamp(localLastSeen, context.lastActiveAt);
+    if (context.lastActiveAt !== null && (localLastSeen === null || context.lastActiveAt > localLastSeen)) {
+      this.proactive.set("last_seen_at", context.lastActiveAt);
     }
-    this.proactive.set("proactive_plan", planFingerprint(context.proactive, context.timeZone));
-    if (this.dev) console.log("Tibo check-ins planned", this.name, await this.armedSlots());
-  }
-
-  private armSlot(slot: ProactiveSlot) {
-    return this.schedule(new Date(slot.at), "proactiveFire", slot, { idempotent: true });
-  }
-
-  private async armedSlots() {
-    return (await this.listSchedules())
-      .filter((schedule) => schedule.callback === "proactiveFire")
-      .map((schedule) => ({
-        ...(schedule.payload as ProactiveSlot),
-        firesAt: new Date(schedule.time * 1000).toISOString(),
-      }));
-  }
-
-  async proactiveFire(slot: ProactiveSlot, schedule?: { id: string }) {
-    void this.keepAliveWhile(() =>
-      this.runSlot(slot, schedule?.id ?? "").catch((error: unknown) =>
-        console.error("Tibo check-in alarm failed", slot, error),
-      ),
-    );
-  }
-
-  async replanProactive() {
-    await this.planProactive().catch((error: unknown) => {
-      console.error("Re-planning check-ins failed", error);
-      return this.schedule(10 * 60, "replanProactive", { retry: true }, { idempotent: true });
+    const decision = proactiveRegistrationOf({
+      userId: this.name,
+      timeZone: context.timeZone,
+      settings: context.proactive,
+      lastActiveAt: effectiveLastActive,
+      nowMs: Date.now(),
     });
+    const scheduler = this.jobScheduler();
+    if (decision.action === "register") {
+      await scheduler.registerProactiveUser(decision.user);
+      this.proactive.set("proactive_plan", planFingerprint(context.proactive, context.timeZone));
+    } else {
+      await scheduler.unregisterProactiveUser(this.name);
+      if (decision.reason === "dormant") {
+        this.proactive.clear("proactive_plan");
+      } else {
+        this.proactive.set("proactive_plan", planFingerprint(context.proactive, context.timeZone));
+      }
+    }
+    if (this.dev) console.log("Tibo check-in schedule synced", this.name, decision);
   }
 
   private recordSkip(id: string, kind: ProactiveKind, day: string, now: number, reason: SkipReason) {
@@ -878,67 +890,73 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (this.dev) console.log("Tibo check-in skipped", id, reason);
   }
 
-  private async runSlot(slot: ProactiveSlot, scheduleId: string) {
-    if (!slot.dev) {
-      const now = Date.now();
-      const decision = await resolveLocalGate(
-        {
-          now,
-          at: slot.at,
-          lastMessageAt: this.thread.lastMessageAt(),
-          busy: this.running,
-          lastSeenAt: this.proactive.getNumber("last_seen_at"),
+  async proactiveCheckIn(slot: JobPayloads["proactive.checkin"]): Promise<ProactiveCheckInJobResult> {
+    const now = Date.now();
+    const id = `${slot.kind}:${slot.day}`;
+    const decision = await resolveLocalGate(
+      {
+        now,
+        at: slot.at,
+        lastMessageAt: this.thread.lastMessageAt(),
+        busy: this.running,
+        lastSeenAt: this.proactive.getNumber("last_seen_at"),
+      },
+      {
+        readLastActive: () => tiboClient(this.env.DOMAIN).lastActive(this.name),
+        updateLastSeen: (at) => {
+          this.proactive.set("last_seen_at", at);
+          void this.jobScheduler()
+            .touchProactiveUser(this.name, at)
+            .catch((error: unknown) => console.error("Refreshing scheduler activity failed", error));
         },
-        {
-          readLastActive: () => tiboClient(this.env.DOMAIN).lastActive(this.name),
-          updateLastSeen: (at) => this.proactive.set("last_seen_at", at),
-        },
-      );
-      if (decision.kind === "error") {
-        console.error("Checking last active time failed", decision.error);
-        await this.schedule(5 * 60, "replanProactive", { retry: true }, { idempotent: true });
-        return;
-      }
-      if (decision.kind === "skip" && decision.reason === "dormant") {
-        // Pause check-in alarms while inactive; onConnect re-plans when the user returns.
-        await this.cancelProactiveSlots(scheduleId);
-        this.proactive.clear("proactive_plan");
-        this.recordSkip(`${slot.kind}:${slot.day}`, slot.kind, slot.day, now, "dormant");
-        return;
-      }
-      if (decision.kind === "skip") {
-        const cached = parsePlanFingerprint(this.proactive.get("proactive_plan"));
-        if (cached && slotStillPlanned(slot, cached, cached.timeZone)) {
-          const time = slotTime(slot.kind, cached);
-          if (time) await this.armSlot(nextSlot(slot.kind, cached.timeZone, time, Math.max(now, slot.at)));
-          this.recordSkip(`${slot.kind}:${slot.day}`, slot.kind, slot.day, now, decision.reason);
-          return;
-        }
-      }
+      },
+    );
+    if (decision.kind === "error") {
+      console.error("Checking last active time failed", decision.error);
+      return {
+        status: "retry",
+        error: decision.error instanceof Error ? decision.error.message : String(decision.error),
+      };
     }
+    if (decision.kind === "skip" && decision.reason === "dormant") {
+      await this.jobScheduler()
+        .unregisterProactiveUser(this.name)
+        .catch((error: unknown) => console.error("Unregistering dormant user failed", error));
+      this.proactive.clear("proactive_plan");
+      this.recordSkip(id, slot.kind, slot.day, now, "dormant");
+      return { status: "skipped", reason: "dormant" };
+    }
+    if (decision.kind === "skip") {
+      this.recordSkip(id, slot.kind, slot.day, now, decision.reason);
+      return { status: "skipped", reason: decision.reason };
+    }
+
     let context: TiboProactiveContext;
     try {
       context = await tiboClient(this.env.DOMAIN).proactive(this.name);
     } catch (error) {
       console.error("Reading check-in settings failed", error);
-      await this.schedule(5 * 60, "replanProactive", { retry: true }, { idempotent: true });
-      return;
+      return { status: "retry", error: error instanceof Error ? error.message : String(error) };
     }
+
     this.memory.set("time_zone", context.timeZone);
     this.memory.set("first_name", context.firstName);
     if (this.proactive.get("proactive_plan") !== planFingerprint(context.proactive, context.timeZone)) {
-      await this.planProactive(context, { slot, scheduleId });
-    } else {
-      const time = slotTime(slot.kind, context.proactive);
-      if (time) await this.armSlot(nextSlot(slot.kind, context.timeZone, time, Math.max(Date.now(), slot.at)));
+      await this.syncProactiveRegistration(context);
     }
-    if (!slot.dev && !slotStillPlanned(slot, context.proactive, context.timeZone)) return;
-    const id = slot.dev ? `dev:${slot.kind}:${slot.at}` : `${slot.kind}:${slot.day}`;
-    await this.checkIn({ id, kind: slot.kind, day: slot.day, at: slot.at }, context);
+    if (!slotStillPlanned(slot, context.proactive, context.timeZone)) {
+      return { status: "skipped", reason: context.proactive.enabled ? "slot_changed" : "off" };
+    }
+
+    const outcome = await this.checkIn({ id, kind: slot.kind, day: slot.day, at: slot.at }, context);
+    if (outcome === "sent") return { status: "done", aiCalls: 1 };
+    return { status: "skipped", reason: outcome };
   }
 
-  async deliverEvents(events: readonly TiboEventJson[]) {
-    if (events.some((event) => event.kind === "settings_changed")) await this.planProactive();
+  async deliverEvents(events: readonly TiboEventJson[], context?: TiboProactiveContext) {
+    if (events.some((event) => event.kind === "settings_changed")) {
+      await this.syncProactiveRegistration(context);
+    }
     return { ok: true as const };
   }
 
@@ -1215,7 +1233,9 @@ export class TiboAgent extends Agent<AgentEnv> {
       this.memory.set("first_name", profile.firstName);
       const plan = this.proactive.get("proactive_plan");
       if (plan !== null && (JSON.parse(plan) as { timeZone?: string }).timeZone !== profile.timeZone) {
-        void this.planProactive().catch((error: unknown) => console.error("Re-planning check-ins failed", error));
+        void this.syncProactiveRegistration().catch((error: unknown) =>
+          console.error("Re-syncing check-in registration failed", error),
+        );
       }
       const recent = this.thread.latest(RECENT_WINDOW).messages;
       const latestUserMessage = recent.findLast((message) => message.role === "user");
@@ -2071,6 +2091,12 @@ function gateWith(input: GateInput, bypass: ReadonlySet<SkipReason | "all">): Sk
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function maxTimestamp(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
+}
 
 class Channel<T> {
   #items: T[] = [];

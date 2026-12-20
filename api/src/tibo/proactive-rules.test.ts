@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { TiboProactiveSettings } from "../domain-client.ts";
 import { instantIn } from "./dates.ts";
 import {
+  cancelLegacyProactiveAlarms,
   checkInFocus,
   clockLabel,
   DORMANT_MS,
@@ -386,5 +387,50 @@ describe("what's worth saying", () => {
     expect(clockLabel("08:00")).toBe("8:00 AM");
     expect(clockLabel("12:00")).toBe("12:00 PM");
     expect(clockLabel("20:30")).toBe("8:30 PM");
+  });
+});
+
+describe("cancelLegacyProactiveAlarms", () => {
+  test("cancels leftover proactiveFire and replanProactive alarms once while keeping reminders, relays, and memory jobs", async () => {
+    const schedules = [
+      { id: "p1", callback: "proactiveFire", payload: { kind: "morning_plan" }, time: 1000 },
+      { id: "p2", callback: "proactiveFire", payload: { kind: "habit_check" }, time: 2000 },
+      { id: "p3", callback: "replanProactive", payload: { retry: true }, time: 1500 },
+      { id: "r1", callback: "reminderFire", payload: { id: "rem-1" }, time: 1200 },
+      { id: "l1", callback: "relayTurnFire", payload: { relayId: "rel-1", kind: "deliver" }, time: 1100 },
+      { id: "m1", callback: "runMemoryJobs", payload: { reason: "idle" }, time: 1300 },
+    ];
+    let listCalls = 0;
+    const cancelled: string[] = [];
+    const host = {
+      listSchedules: async () => {
+        listCalls += 1;
+        return schedules.filter((s) => !cancelled.includes(s.id));
+      },
+      cancelSchedule: async (id: string) => {
+        cancelled.push(id);
+      },
+    };
+    let flag: string | null = null;
+    const state = {
+      get: () => flag,
+      set: (value: string) => {
+        flag = value;
+      },
+    };
+
+    // First onStart cancels only proactiveFire and replanProactive.
+    expect(await cancelLegacyProactiveAlarms(host, state)).toBe(3);
+    expect(cancelled).toEqual(["p1", "p2", "p3"]);
+    expect(state.get()).toBe("1");
+    expect(listCalls).toBe(1);
+
+    // Remaining schedules are untouched: reminderFire, relayTurnFire, runMemoryJobs.
+    const remaining = schedules.filter((s) => !cancelled.includes(s.id)).map((s) => s.callback);
+    expect(remaining).toEqual(["reminderFire", "relayTurnFire", "runMemoryJobs"]);
+
+    // Second onStart is a no-op and does not scan schedules again.
+    expect(await cancelLegacyProactiveAlarms(host, state)).toBe(0);
+    expect(listCalls).toBe(1);
   });
 });

@@ -1,6 +1,7 @@
 import type { DomainBinding } from "../domain-client.ts";
 import { type BgLogSink, consoleLogSink, logBgDlq, logBgJob } from "./log.ts";
 import type { JobRegistry } from "./registry.ts";
+import type { ProactiveSchedulerRpc } from "./scheduler-rules.ts";
 import {
   createJobEnvelope,
   JOB_TYPES,
@@ -113,6 +114,7 @@ export interface DispatchOptions {
   readonly enqueue: <T extends JobType>(job: JobEnvelope<T>, options?: JobEnqueueOptions) => Promise<void>;
   readonly getTiboAgent: (userId: string) => Promise<TiboJobTarget>;
   readonly domain?: DomainBinding;
+  readonly scheduler?: ProactiveSchedulerRpc;
   readonly maxRetries?: number;
   readonly capStore?: DailyCapStore;
   readonly idempotencyStore?: IdempotencyStore;
@@ -290,6 +292,7 @@ export async function dispatchJobBatch(
       getTiboAgent: options.getTiboAgent,
       // Enforce touchesNeon at runtime: non-Neon handlers never receive the DomainWorker binding.
       ...(handler.touchesNeon && options.domain ? { domain: options.domain } : {}),
+      ...(options.scheduler ? { scheduler: options.scheduler } : {}),
     };
 
     let outcome: JobOutcome;

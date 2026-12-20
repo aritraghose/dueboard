@@ -2,7 +2,26 @@ import { TIBO_DEADLINE_NUDGE_TIME } from "../domain/tibo/tibo-constants.ts";
 import type { TiboProactiveSettings } from "../domain-client.ts";
 import type { ContextSection } from "./context.ts";
 import { addDays, dayIn, instantIn } from "./dates.ts";
+import type { ScheduleHost } from "./memory-schedule.ts";
 import type { DayJson } from "./views.ts";
+
+export const LEGACY_PROACTIVE_CALLBACKS = new Set(["proactiveFire", "replanProactive"]);
+
+export async function cancelLegacyProactiveAlarms(
+  host: Pick<ScheduleHost, "listSchedules" | "cancelSchedule">,
+  state: { readonly get: () => string | null; readonly set: (value: string) => void },
+): Promise<number> {
+  if (state.get() === "1") return 0;
+  let cancelled = 0;
+  for (const schedule of await host.listSchedules()) {
+    if (LEGACY_PROACTIVE_CALLBACKS.has(schedule.callback)) {
+      await host.cancelSchedule(schedule.id);
+      cancelled += 1;
+    }
+  }
+  state.set("1");
+  return cancelled;
+}
 
 export const PROACTIVE_KINDS = ["morning_plan", "deadline_nudge", "habit_check"] as const;
 export type ProactiveKind = (typeof PROACTIVE_KINDS)[number];

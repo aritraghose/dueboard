@@ -1,5 +1,13 @@
+import { DORMANT_MS } from "../tibo/proactive-rules.ts";
 import { type DailyCapStore, type IdempotencyStore, utcDayOf } from "./dispatch.ts";
-import { decideTick, type TickPlan, tickBucketAt } from "./scheduler-rules.ts";
+import {
+  type ClaimTickResult,
+  type DueProactiveSlot,
+  decideTick,
+  dueSlotsForUser,
+  type ProactiveUserRegistration,
+  tickBucketAt,
+} from "./scheduler-rules.ts";
 import type { JobType } from "./types.ts";
 
 export const DAILY_CAP_RETENTION_DAYS = 2;
@@ -24,9 +32,20 @@ CREATE TABLE IF NOT EXISTS completed_jobs (
   completed_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS completed_jobs_at_idx ON completed_jobs (completed_at);
+CREATE TABLE IF NOT EXISTS proactive_users (
+  user_id TEXT PRIMARY KEY,
+  time_zone TEXT NOT NULL,
+  morning_time TEXT,
+  deadline_time TEXT,
+  evening_time TEXT,
+  last_active_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS proactive_users_active_idx ON proactive_users (last_active_at);
 `;
 
 const STATE_LAST_MAINTENANCE = "last_maintenance_bucket";
+const STATE_LAST_PROACTIVE = "last_proactive_bucket";
 const STATE_LAST_TICK_BUCKET = "last_tick_bucket";
 const STATE_LAST_TICK_AT = "last_tick_at";
 
@@ -45,8 +64,30 @@ export interface SqlStorageLike {
 
 export interface SchedulerStatus {
   readonly lastMaintenanceBucket: string | null;
+  readonly lastProactiveBucket: string | null;
   readonly lastTickBucket: string | null;
   readonly lastTickAt: number | null;
+  readonly registeredProactiveUsers: number;
+}
+
+type ProactiveUserRow = {
+  user_id: string;
+  time_zone: string;
+  morning_time: string | null;
+  deadline_time: string | null;
+  evening_time: string | null;
+  last_active_at: number;
+};
+
+function toProactiveUser(row: ProactiveUserRow): ProactiveUserRegistration {
+  return {
+    userId: row.user_id,
+    timeZone: row.time_zone,
+    morningTime: row.morning_time,
+    deadlineTime: row.deadline_time,
+    eveningTime: row.evening_time,
+    lastActiveAt: row.last_active_at,
+  };
 }
 
 export class JobSchedulerStore {
@@ -56,14 +97,96 @@ export class JobSchedulerStore {
     this.sql.exec(SCHEMA);
   }
 
-  claimTick(scheduledTimeMs: number, nowMs: number = scheduledTimeMs): TickPlan {
+  registerProactiveUser(user: ProactiveUserRegistration, nowMs: number = Date.now()): void {
+    this.sql.exec(
+      `INSERT INTO proactive_users (user_id, time_zone, morning_time, deadline_time, evening_time, last_active_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id) DO UPDATE SET
+         time_zone = excluded.time_zone,
+         morning_time = excluded.morning_time,
+         deadline_time = excluded.deadline_time,
+         evening_time = excluded.evening_time,
+         last_active_at = MAX(proactive_users.last_active_at, excluded.last_active_at),
+         updated_at = excluded.updated_at`,
+      user.userId,
+      user.timeZone,
+      user.morningTime,
+      user.deadlineTime,
+      user.eveningTime,
+      user.lastActiveAt,
+      nowMs,
+    );
+  }
+
+  unregisterProactiveUser(userId: string): void {
+    this.sql.exec("DELETE FROM proactive_users WHERE user_id = ?", userId);
+  }
+
+  touchProactiveUser(userId: string, lastActiveAt: number, nowMs: number = Date.now()): void {
+    this.sql.exec(
+      "UPDATE proactive_users SET last_active_at = MAX(last_active_at, ?), updated_at = ? WHERE user_id = ?",
+      lastActiveAt,
+      nowMs,
+      userId,
+    );
+  }
+
+  getProactiveUser(userId: string): ProactiveUserRegistration | null {
+    const rows = this.sql
+      .exec<ProactiveUserRow>(
+        "SELECT user_id, time_zone, morning_time, deadline_time, evening_time, last_active_at FROM proactive_users WHERE user_id = ?",
+        userId,
+      )
+      .toArray();
+    return rows[0] ? toProactiveUser(rows[0]) : null;
+  }
+
+  listProactiveUsers(): ProactiveUserRegistration[] {
+    return this.sql
+      .exec<ProactiveUserRow>(
+        "SELECT user_id, time_zone, morning_time, deadline_time, evening_time, last_active_at FROM proactive_users ORDER BY user_id ASC",
+      )
+      .toArray()
+      .map(toProactiveUser);
+  }
+
+  claimTick(scheduledTimeMs: number, nowMs: number = scheduledTimeMs): ClaimTickResult {
     const bucket = tickBucketAt(scheduledTimeMs);
     const lastMaintenanceBucket = this.getState(STATE_LAST_MAINTENANCE);
+    const lastProactiveBucket = this.getState(STATE_LAST_PROACTIVE);
+    const activeCutoff = bucket.epochMs - DORMANT_MS;
+
+    const dueProactive: DueProactiveSlot[] = [];
+    if (lastProactiveBucket !== bucket.key) {
+      const activeUsers = this.sql
+        .exec<ProactiveUserRow>(
+          `SELECT user_id, time_zone, morning_time, deadline_time, evening_time, last_active_at
+           FROM proactive_users
+           WHERE last_active_at >= ?
+           ORDER BY user_id ASC`,
+          activeCutoff,
+        )
+        .toArray();
+      for (const row of activeUsers) {
+        dueProactive.push(...dueSlotsForUser(toProactiveUser(row), bucket));
+      }
+    }
+
     const plan = decideTick({
       bucket,
       lastMaintenanceBucket,
-      dueProactiveCount: 0,
+      dueProactiveCount: dueProactive.length,
     });
+
+    const staleProactiveUserIds = plan.runMaintenance
+      ? this.sql
+          .exec<{ user_id: string }>(
+            "SELECT user_id FROM proactive_users WHERE last_active_at < ? ORDER BY user_id ASC",
+            activeCutoff,
+          )
+          .toArray()
+          .map((row) => row.user_id)
+      : [];
 
     this.setState(STATE_LAST_TICK_BUCKET, bucket.key);
     this.setState(STATE_LAST_TICK_AT, String(nowMs));
@@ -73,12 +196,27 @@ export class JobSchedulerStore {
       this.prune(nowMs);
     }
 
-    return plan;
+    if (dueProactive.length > 0) {
+      this.setState(STATE_LAST_PROACTIVE, bucket.key);
+    }
+
+    return {
+      ...plan,
+      dueProactiveCount: dueProactive.length,
+      dueProactive,
+      staleProactiveUserIds,
+    };
   }
 
   releaseMaintenance(bucketKey: string): void {
     if (this.getState(STATE_LAST_MAINTENANCE) === bucketKey) {
       this.sql.exec("DELETE FROM scheduler_state WHERE key = ?", STATE_LAST_MAINTENANCE);
+    }
+  }
+
+  releaseProactive(bucketKey: string): void {
+    if (this.getState(STATE_LAST_PROACTIVE) === bucketKey) {
+      this.sql.exec("DELETE FROM scheduler_state WHERE key = ?", STATE_LAST_PROACTIVE);
     }
   }
 
@@ -131,10 +269,13 @@ export class JobSchedulerStore {
   getStatus(): SchedulerStatus {
     const lastTickAtRaw = this.getState(STATE_LAST_TICK_AT);
     const lastTickAt = lastTickAtRaw ? Number(lastTickAtRaw) : null;
+    const countRows = this.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM proactive_users").toArray();
     return {
       lastMaintenanceBucket: this.getState(STATE_LAST_MAINTENANCE),
+      lastProactiveBucket: this.getState(STATE_LAST_PROACTIVE),
       lastTickBucket: this.getState(STATE_LAST_TICK_BUCKET),
       lastTickAt: lastTickAt !== null && Number.isFinite(lastTickAt) ? lastTickAt : null,
+      registeredProactiveUsers: countRows[0]?.count ?? 0,
     };
   }
 
@@ -151,6 +292,8 @@ export class JobSchedulerStore {
     );
   }
 }
+
+export type { ProactiveSchedulerRpc } from "./scheduler-rules.ts";
 
 export interface JobSchedulerStoreRpc {
   getDailyCapCount(userId: string, jobType: JobType, day: string): number | Promise<number>;

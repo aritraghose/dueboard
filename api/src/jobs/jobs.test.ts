@@ -52,6 +52,7 @@ const noopAgent = async () => ({
   deliverEvents: async () => ({ ok: true as const }),
   relaySync: async () => ({ ok: true }),
   wipe: async () => ({ ok: true }),
+  proactiveCheckIn: async () => ({ status: "done" as const }),
 });
 
 describe("job payload validation", () => {

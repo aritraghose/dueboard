@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TIBO_EVENT_KIND } from "../domain/tibo/tibo-constants.ts";
-import type { DomainBinding, TiboEventJson } from "../domain-client.ts";
+import type { DomainBinding, TiboEventJson, TiboProactiveContext } from "../domain-client.ts";
+import type { ProactiveSchedulerRpc } from "./scheduler-rules.ts";
 
 export const JOB_TYPES = [
   "memory.run",
@@ -92,10 +93,16 @@ export interface JobEnqueueOptions {
   readonly delaySeconds?: number;
 }
 
+export type ProactiveCheckInJobResult =
+  | { readonly status: "done"; readonly aiCalls?: number }
+  | { readonly status: "skipped"; readonly reason: string }
+  | { readonly status: "retry"; readonly error: string };
+
 export interface TiboJobTarget {
-  deliverEvents(events: readonly TiboEventJson[]): Promise<{ readonly ok: true }>;
+  deliverEvents(events: readonly TiboEventJson[], context?: TiboProactiveContext): Promise<{ readonly ok: true }>;
   relaySync(relayId: string): Promise<{ readonly ok: boolean }>;
   wipe(): Promise<unknown>;
+  proactiveCheckIn(input: JobPayloads["proactive.checkin"]): Promise<ProactiveCheckInJobResult>;
 }
 
 export interface JobRuntime {
@@ -104,6 +111,7 @@ export interface JobRuntime {
   readonly enqueue: <T extends JobType>(job: JobEnvelope<T>, options?: JobEnqueueOptions) => Promise<void>;
   readonly getTiboAgent: (userId: string) => Promise<TiboJobTarget>;
   readonly domain?: DomainBinding;
+  readonly scheduler?: ProactiveSchedulerRpc;
 }
 
 export interface JobHandler<T extends JobType = JobType> {

@@ -106,6 +106,7 @@ export interface TiboProactiveSettings {
 
 export interface TiboProactiveContext extends TiboProfile {
   readonly proactive: TiboProactiveSettings;
+  readonly lastActiveAt: number | null;
 }
 
 export const getTiboProactive = Effect.fn("getTiboProactive")(function* (userId: string) {
@@ -121,6 +122,7 @@ export const getTiboProactive = Effect.fn("getTiboProactive")(function* (userId:
     firstName: firstNameOf(row?.name),
     timeZone: settings?.timeZone ?? FALLBACK_TIME_ZONE,
     model: modelForFamily(settings?.tiboModelFamily),
+    lastActiveAt: settings?.lastActiveAt?.getTime() ?? null,
     proactive: {
       enabled: settings?.tiboProactive ?? false,
       morningPlan: settings?.tiboMorningPlan ?? true,
@@ -193,4 +195,18 @@ export const getLastActiveAt = Effect.fn("getLastActiveAt")(function* (userId: s
     .where(eq(UserSettings.userId, userId))
     .pipe(orDieOnDbError);
   return row?.lastActiveAt?.getTime() ?? null;
+});
+
+export const getLastActiveAtBatch = Effect.fn("getLastActiveAtBatch")(function* (userIds: readonly string[]) {
+  if (userIds.length === 0) return {} as Record<string, number | null>;
+  const db = yield* Database;
+  const rows = yield* db
+    .select({ userId: UserSettings.userId, lastActiveAt: UserSettings.lastActiveAt })
+    .from(UserSettings)
+    .where(inArray(UserSettings.userId, [...userIds]))
+    .pipe(orDieOnDbError);
+  const lastActiveByUser: Record<string, number | null> = {};
+  for (const userId of userIds) lastActiveByUser[userId] = null;
+  for (const row of rows) lastActiveByUser[row.userId] = row.lastActiveAt?.getTime() ?? null;
+  return lastActiveByUser;
 });

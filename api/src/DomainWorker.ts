@@ -28,10 +28,12 @@ import { relations } from "./schema.ts";
 
 const TIBO_WIPE_BATCH = 50;
 const TIBO_EVENT_BATCH = 200;
+const TIBO_LAST_ACTIVE_BATCH = 200;
 
 const Units = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: AI_UNITS_PER_CHARGE_MAX }));
 const Ref = Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)));
 const UserIds = Schema.Array(Id).check(Schema.isMaxLength(TIBO_WIPE_BATCH));
+const LastActiveUserIds = Schema.Array(Id).check(Schema.isMaxLength(TIBO_LAST_ACTIVE_BATCH));
 const EventIds = Schema.Array(Id).check(Schema.isMaxLength(TIBO_EVENT_BATCH));
 const AskUsername = Schema.String.check(Schema.isMaxLength(64));
 const AskVisitor = Schema.NullOr(Id);
@@ -281,6 +283,14 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
           Schema.decodeUnknownEffect(Id)(userId).pipe(
             Effect.flatMap(TiboService.getLastActiveAt),
             Effect.map((lastActiveAt) => ({ lastActiveAt })),
+            Effect.orDie,
+          ),
+        ),
+      tiboLastActiveBatch: (userIds: readonly string[]) =>
+        exec(
+          Schema.decodeUnknownEffect(LastActiveUserIds)(userIds).pipe(
+            Effect.flatMap(TiboService.getLastActiveAtBatch),
+            Effect.map((lastActiveByUser) => ({ lastActiveByUser })),
             Effect.orDie,
           ),
         ),

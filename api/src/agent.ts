@@ -37,6 +37,10 @@ function getJobScheduler(env: AgentEnv): DurableObjectStub<JobScheduler> {
 
 export default {
   async fetch(request: Request, env: AgentEnv) {
+    if (env.TIBO_DEV === "true") {
+      const devResponse = await handleDevRoute(request, env);
+      if (devResponse) return devResponse;
+    }
     return (await routeAgentRequest(request, env)) ?? new Response("Not found", { status: 404 });
   },
   async scheduled(controller: ScheduledController, env: AgentEnv, ctx: ExecutionContext) {
@@ -54,7 +58,8 @@ export default {
       handleDlqBatch(batch);
       return;
     }
-    const { capStore, idempotencyStore } = createSchedulerDispatchStores(getJobScheduler(env));
+    const scheduler = getJobScheduler(env);
+    const { capStore, idempotencyStore } = createSchedulerDispatchStores(scheduler);
     await dispatchJobBatch(batch, {
       registry: jobRegistry,
       enqueue: async (job, options) => {
@@ -65,8 +70,33 @@ export default {
       },
       getTiboAgent: (userId) => getAgentByName(env.TiboAgent as DurableObjectNamespace<TiboAgent>, userId),
       domain: env.DOMAIN,
+      scheduler,
       capStore,
       idempotencyStore,
     });
   },
 };
+
+async function handleDevRoute(request: Request, env: AgentEnv): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (url.pathname === "/dev/scheduler" && request.method === "GET") {
+    const scheduler = getJobScheduler(env);
+    const [status, users] = await Promise.all([scheduler.getStatus(), scheduler.listProactiveUsers()]);
+    return Response.json({ status, users });
+  }
+  if (url.pathname === "/dev/sweep" && request.method === "POST") {
+    const rawAt = url.searchParams.get("at");
+    const scheduledTimeMs = rawAt ? (/^\d+$/.test(rawAt) ? Number(rawAt) : Date.parse(rawAt)) : Date.now();
+    if (!Number.isFinite(scheduledTimeMs)) {
+      return Response.json({ error: "at must be an ISO timestamp or epoch milliseconds" }, { status: 400 });
+    }
+    const scheduler = getJobScheduler(env);
+    const result = await runScheduledSweep(scheduledTimeMs, {
+      scheduler,
+      domain: env.DOMAIN,
+      enqueueBatch: (jobs) => enqueueBatch(env.JOBS_QUEUE, jobs),
+    });
+    return Response.json(result);
+  }
+  return null;
+}

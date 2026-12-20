@@ -2,7 +2,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { AgentEnv } from "../AgentWorker.ts";
-import type { TickPlan } from "./scheduler-rules.ts";
+import type { ClaimTickResult, ProactiveUserRegistration } from "./scheduler-rules.ts";
 import { JobSchedulerStore, type SchedulerStatus } from "./scheduler-store.ts";
 import type { JobType } from "./types.ts";
 
@@ -17,12 +17,36 @@ export class JobScheduler extends DurableObject<AgentEnv> {
     this.store.migrate();
   }
 
-  claimTick(scheduledTimeMs: number): TickPlan {
+  claimTick(scheduledTimeMs: number): ClaimTickResult {
     return this.store.claimTick(scheduledTimeMs, Date.now());
   }
 
   releaseMaintenance(bucketKey: string): void {
     this.store.releaseMaintenance(bucketKey);
+  }
+
+  releaseProactive(bucketKey: string): void {
+    this.store.releaseProactive(bucketKey);
+  }
+
+  registerProactiveUser(user: ProactiveUserRegistration): void {
+    this.store.registerProactiveUser(user, Date.now());
+  }
+
+  unregisterProactiveUser(userId: string): void {
+    this.store.unregisterProactiveUser(userId);
+  }
+
+  touchProactiveUser(userId: string, lastActiveAt: number): void {
+    this.store.touchProactiveUser(userId, lastActiveAt, Date.now());
+  }
+
+  getProactiveUser(userId: string): ProactiveUserRegistration | null {
+    return this.store.getProactiveUser(userId);
+  }
+
+  listProactiveUsers(): ProactiveUserRegistration[] {
+    return this.store.listProactiveUsers();
   }
 
   getDailyCapCount(userId: string, jobType: JobType, day: string): number {

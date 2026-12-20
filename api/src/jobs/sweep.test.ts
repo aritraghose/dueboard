@@ -309,6 +309,7 @@ describe("maintenance job handlers and idempotent re-delivery", () => {
       wipe: async () => {
         wipedUsers.push(userId);
       },
+      proactiveCheckIn: async () => ({ status: "done" as const }),
     });
 
     const registry = createDefaultJobRegistry();
@@ -403,6 +404,7 @@ describe("persistent JobScheduler cap and idempotency stores", () => {
     deliverEvents: async () => ({ ok: true as const }),
     relaySync: async () => ({ ok: true }),
     wipe: async () => ({ ok: true }),
+    proactiveCheckIn: async () => ({ status: "done" as const }),
   });
 
   test("daily cap and idempotency persist across separate dispatchJobBatch calls", async () => {

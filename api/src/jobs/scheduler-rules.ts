@@ -1,3 +1,8 @@
+import { FALLBACK_TIME_ZONE, isValidTimeZone } from "../domain/core/dates.ts";
+import type { TiboProactiveSettings } from "../domain-client.ts";
+import { dayIn, instantIn } from "../tibo/dates.ts";
+import { DORMANT_MS, type ProactiveKind, slotTime } from "../tibo/proactive-rules.ts";
+
 export const BUCKET_MS = 30 * 60_000;
 export const MAINTENANCE_INTERVAL_HOURS = 6;
 
@@ -20,6 +25,38 @@ export interface TickPlan {
   readonly runMaintenance: boolean;
   readonly shouldWakeNeon: boolean;
 }
+
+export interface ProactiveUserRegistration {
+  readonly userId: string;
+  readonly timeZone: string;
+  readonly morningTime: string | null;
+  readonly deadlineTime: string | null;
+  readonly eveningTime: string | null;
+  readonly lastActiveAt: number;
+}
+
+export interface ProactiveSchedulerRpc {
+  registerProactiveUser(user: ProactiveUserRegistration): void | Promise<void>;
+  unregisterProactiveUser(userId: string): void | Promise<void>;
+  touchProactiveUser(userId: string, lastActiveAt: number): void | Promise<void>;
+}
+
+export interface DueProactiveSlot {
+  readonly userId: string;
+  readonly kind: ProactiveKind;
+  readonly day: string;
+  readonly at: number;
+}
+
+export interface ClaimTickResult extends TickPlan {
+  readonly dueProactiveCount: number;
+  readonly dueProactive: readonly DueProactiveSlot[];
+  readonly staleProactiveUserIds: readonly string[];
+}
+
+export type ProactiveRegistrationDecision =
+  | { readonly action: "register"; readonly user: ProactiveUserRegistration }
+  | { readonly action: "unregister"; readonly reason: "opt_out" | "dormant" };
 
 export function tickBucketAt(epochMs: number): TickBucket {
   const floored = Math.floor(epochMs / BUCKET_MS) * BUCKET_MS;
@@ -45,4 +82,71 @@ export function decideTick(input: TickDecisionInput): TickPlan {
     runMaintenance,
     shouldWakeNeon,
   };
+}
+
+export function proactiveRegistrationOf(input: {
+  readonly userId: string;
+  readonly timeZone: string;
+  readonly settings: TiboProactiveSettings;
+  readonly lastActiveAt: number | null;
+  readonly nowMs: number;
+}): ProactiveRegistrationDecision {
+  const morningTime = slotTime("morning_plan", input.settings);
+  const deadlineTime = slotTime("deadline_nudge", input.settings);
+  const eveningTime = slotTime("habit_check", input.settings);
+  if (!morningTime && !deadlineTime && !eveningTime) {
+    return { action: "unregister", reason: "opt_out" };
+  }
+  if (input.lastActiveAt === null || input.nowMs - input.lastActiveAt > DORMANT_MS) {
+    return { action: "unregister", reason: "dormant" };
+  }
+  return {
+    action: "register",
+    user: {
+      userId: input.userId,
+      timeZone: isValidTimeZone(input.timeZone) ? input.timeZone : FALLBACK_TIME_ZONE,
+      morningTime,
+      deadlineTime,
+      eveningTime,
+      lastActiveAt: input.lastActiveAt,
+    },
+  };
+}
+
+const SLOT_FIELDS: readonly {
+  readonly kind: ProactiveKind;
+  readonly field: "morningTime" | "deadlineTime" | "eveningTime";
+}[] = [
+  { kind: "morning_plan", field: "morningTime" },
+  { kind: "deadline_nudge", field: "deadlineTime" },
+  { kind: "habit_check", field: "eveningTime" },
+];
+
+export function dueSlotsForUser(user: ProactiveUserRegistration, bucket: TickBucket): DueProactiveSlot[] {
+  const windowEnd = bucket.epochMs;
+  const windowStart = windowEnd - BUCKET_MS;
+  if (windowEnd - user.lastActiveAt > DORMANT_MS) return [];
+
+  const timeZone = isValidTimeZone(user.timeZone) ? user.timeZone : FALLBACK_TIME_ZONE;
+  const dayStart = dayIn(timeZone, new Date(windowStart + 1));
+  const dayEnd = dayIn(timeZone, new Date(windowEnd));
+  const days = dayStart === dayEnd ? [dayEnd] : [dayStart, dayEnd];
+
+  const due: DueProactiveSlot[] = [];
+  for (const { kind, field } of SLOT_FIELDS) {
+    const time = user[field];
+    if (!time) continue;
+    for (const day of days) {
+      const at = instantIn(timeZone, day, time);
+      if (at > windowStart && at <= windowEnd) {
+        due.push({ userId: user.userId, kind, day, at });
+        break;
+      }
+    }
+  }
+  return due;
+}
+
+export function proactiveCheckInIdempotencyKey(userId: string, kind: ProactiveKind, day: string): string {
+  return `proactive.checkin:${userId}:${kind}:${day}`;
 }
