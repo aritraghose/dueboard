@@ -95,6 +95,56 @@ export interface LocalGateInput {
   readonly lastSeenAt: number | null;
 }
 
+export type LocalGateResolution =
+  | { readonly kind: "proceed" }
+  | { readonly kind: "skip"; readonly reason: Extract<SkipReason, "stale" | "dormant" | "busy" | "quiet"> }
+  | { readonly kind: "error"; readonly error: unknown };
+
+export async function resolveLocalGate(
+  input: LocalGateInput,
+  hooks: {
+    readonly readLastActive: () => Promise<number | null>;
+    readonly updateLastSeen: (at: number) => void;
+  },
+): Promise<LocalGateResolution> {
+  let skip = localGate(input);
+  if (skip === "dormant") {
+    let lastActiveAt: number | null;
+    try {
+      lastActiveAt = await hooks.readLastActive();
+    } catch (error) {
+      return { kind: "error", error };
+    }
+    if (lastActiveAt !== null && input.now - lastActiveAt <= DORMANT_MS) {
+      hooks.updateLastSeen(lastActiveAt);
+      skip = localGate({ ...input, lastSeenAt: lastActiveAt });
+    }
+  }
+  return skip === null ? { kind: "proceed" } : { kind: "skip", reason: skip };
+}
+
+export interface UnreadSyncDeps {
+  readonly getSynced: () => string | null;
+  readonly setSynced: (value: "0" | "1") => void;
+  readonly clearSynced: () => void;
+  readonly write: (unread: boolean) => Promise<unknown>;
+  readonly onError?: (error: unknown) => void;
+}
+
+export async function syncTiboUnread(deps: UnreadSyncDeps, unread: boolean): Promise<boolean> {
+  const wanted = unread ? "1" : "0";
+  if ((deps.getSynced() ?? "0") === wanted) return false;
+  deps.setSynced(wanted);
+  try {
+    await deps.write(unread);
+    return true;
+  } catch (error) {
+    if (deps.getSynced() === wanted) deps.clearSynced();
+    deps.onError?.(error);
+    return false;
+  }
+}
+
 export const localGate = (
   input: LocalGateInput,
 ): Extract<SkipReason, "stale" | "dormant" | "busy" | "quiet"> | null => {

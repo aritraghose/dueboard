@@ -32,6 +32,11 @@ const missingSettings = (userId: string) =>
 export const randomUserColor = (): UserColor =>
   USER_COLOR[crypto.getRandomValues(new Uint32Array(1))[0]! % USER_COLOR.length]!;
 
+export const LAST_ACTIVE_STALE_MS = 12 * 60 * 60_000;
+
+export const shouldStampLastActive = (lastActiveAt: Date | null, now = Date.now()): boolean =>
+  lastActiveAt === null || now - lastActiveAt.getTime() >= LAST_ACTIVE_STALE_MS;
+
 export const ensureUserSetup = Effect.fn("ensureUserSetup")(function* (userId: string, timeZone: string) {
   const db = yield* Database;
   yield* transaction(db, (tx) =>
@@ -42,6 +47,7 @@ export const ensureUserSetup = Effect.fn("ensureUserSetup")(function* (userId: s
           userId,
           timeZone: isValidTimeZone(timeZone) ? timeZone : FALLBACK_TIME_ZONE,
           color: randomUserColor(),
+          lastActiveAt: new Date(),
         })
         .onConflictDoNothing();
       yield* tx
@@ -93,7 +99,7 @@ export const syncTimeZone = Effect.fn("syncTimeZone")(function* (userId: string,
     Effect.gen(function* () {
       const [updated] = yield* tx
         .update(UserSettings)
-        .set({ timeZone })
+        .set({ timeZone, lastActiveAt: new Date() })
         .where(and(eq(UserSettings.userId, userId), ne(UserSettings.timeZone, timeZone)))
         .returning();
       if (updated) yield* queueTiboEvent(tx, userId, "settings_changed");
@@ -111,9 +117,17 @@ export const bootstrap = Effect.fn("bootstrap")(function* (userId: string, timeZ
   );
   const hasSystemTags = SYSTEM_TAGS.every(({ kind }) => tags.some((tag) => tag.systemKind === kind));
   if (row && hasSystemTags) {
-    const settings =
-      isValidTimeZone(timeZone) && row.timeZone !== timeZone ? yield* syncTimeZone(userId, timeZone) : toSettings(row);
-    return { settings, tags };
+    if (isValidTimeZone(timeZone) && row.timeZone !== timeZone) {
+      return { settings: yield* syncTimeZone(userId, timeZone), tags };
+    }
+    if (shouldStampLastActive(row.lastActiveAt)) {
+      yield* db
+        .update(UserSettings)
+        .set({ lastActiveAt: new Date() })
+        .where(eq(UserSettings.userId, userId))
+        .pipe(orDieOnDbError);
+    }
+    return { settings: toSettings(row), tags };
   }
   yield* ensureUserSetup(userId, timeZone);
   const settings = yield* syncTimeZone(userId, timeZone);

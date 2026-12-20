@@ -54,7 +54,6 @@ import {
   checkInSection,
   type GateInput,
   gate,
-  localGate,
   nextSlot,
   PLAN_GRACE_MS,
   PROACTIVE_KINDS,
@@ -62,10 +61,12 @@ import {
   type ProactiveSlot,
   parsePlanFingerprint,
   planFingerprint,
+  resolveLocalGate,
   SCHEDULED_KINDS,
   type SkipReason,
   slotStillPlanned,
   slotTime,
+  syncTiboUnread,
   triggerLine,
 } from "./proactive-rules.ts";
 import {
@@ -269,13 +270,15 @@ export class TiboAgent extends Agent<AgentEnv> {
       this.proactive.set("read_seq", readSeq);
     }
     const { messages, hasMore } = this.thread.latest(TIBO_HISTORY_PAGE);
+    const unread = this.thread.tiboAfter(readSeq);
     this.sendTo(connection, {
       type: "history",
       messages,
       hasMore,
-      unread: this.thread.tiboAfter(readSeq),
+      unread,
       activity: this.activity.running(),
     });
+    if (!unread) this.syncUnread(false);
     if (this.proactive.get("proactive_plan") === null) {
       void this.planProactive().catch((error: unknown) => console.error("Planning check-ins failed", error));
     }
@@ -303,6 +306,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (frame.type === "read") {
       this.proactive.set("read_seq", this.thread.lastSeq());
       this.send({ type: "read" });
+      this.syncUnread(false);
       return;
     }
 
@@ -349,6 +353,8 @@ export class TiboAgent extends Agent<AgentEnv> {
 
   onClose(connection: Connection) {
     this.frameCounts.delete(connection.id);
+    const remaining = [...this.getConnections()].filter((other) => other.id !== connection.id);
+    if (remaining.length === 0 && this.hasUnread()) this.syncUnread(true);
   }
 
   private allowFrame(connectionId: string) {
@@ -875,26 +881,37 @@ export class TiboAgent extends Agent<AgentEnv> {
   private async runSlot(slot: ProactiveSlot, scheduleId: string) {
     if (!slot.dev) {
       const now = Date.now();
-      const localSkip = localGate({
-        now,
-        at: slot.at,
-        lastMessageAt: this.thread.lastMessageAt(),
-        busy: this.running,
-        lastSeenAt: this.proactive.getNumber("last_seen_at"),
-      });
-      if (localSkip === "dormant") {
+      const decision = await resolveLocalGate(
+        {
+          now,
+          at: slot.at,
+          lastMessageAt: this.thread.lastMessageAt(),
+          busy: this.running,
+          lastSeenAt: this.proactive.getNumber("last_seen_at"),
+        },
+        {
+          readLastActive: () => tiboClient(this.env.DOMAIN).lastActive(this.name),
+          updateLastSeen: (at) => this.proactive.set("last_seen_at", at),
+        },
+      );
+      if (decision.kind === "error") {
+        console.error("Checking last active time failed", decision.error);
+        await this.schedule(5 * 60, "replanProactive", { retry: true }, { idempotent: true });
+        return;
+      }
+      if (decision.kind === "skip" && decision.reason === "dormant") {
         // Pause check-in alarms while inactive; onConnect re-plans when the user returns.
         await this.cancelProactiveSlots(scheduleId);
         this.proactive.clear("proactive_plan");
         this.recordSkip(`${slot.kind}:${slot.day}`, slot.kind, slot.day, now, "dormant");
         return;
       }
-      if (localSkip !== null) {
+      if (decision.kind === "skip") {
         const cached = parsePlanFingerprint(this.proactive.get("proactive_plan"));
         if (cached && slotStillPlanned(slot, cached, cached.timeZone)) {
           const time = slotTime(slot.kind, cached);
           if (time) await this.armSlot(nextSlot(slot.kind, cached.timeZone, time, Math.max(now, slot.at)));
-          this.recordSkip(`${slot.kind}:${slot.day}`, slot.kind, slot.day, now, localSkip);
+          this.recordSkip(`${slot.kind}:${slot.day}`, slot.kind, slot.day, now, decision.reason);
           return;
         }
       }
@@ -1924,8 +1941,31 @@ export class TiboAgent extends Agent<AgentEnv> {
     this.send({ type: "bubble", message });
   }
 
+  private hasUnread(): boolean {
+    const readSeq = this.proactive.getNumber("read_seq");
+    return readSeq !== null && this.thread.tiboAfter(readSeq);
+  }
+
+  private syncUnread(unread: boolean) {
+    void this.keepAliveWhile(() =>
+      syncTiboUnread(
+        {
+          getSynced: () => this.proactive.get("unread_synced"),
+          setSynced: (value) => this.proactive.set("unread_synced", value),
+          clearSynced: () => this.proactive.clear("unread_synced"),
+          write: (next) => tiboClient(this.env.DOMAIN).setUnread(this.name, next),
+          onError: (error) => console.error("Syncing Tibo unread flag failed", error),
+        },
+        unread,
+      ),
+    );
+  }
+
   private send(frame: TiboServerFrame) {
     this.broadcast(JSON.stringify(frame));
+    if (frame.type === "bubble" && frame.message.role === "tibo" && [...this.getConnections()].length === 0) {
+      this.syncUnread(true);
+    }
   }
 
   private sendTo(connection: Connection, frame: TiboServerFrame) {

@@ -259,6 +259,25 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
         ),
       tiboProactive: (userId: string) =>
         exec(Schema.decodeUnknownEffect(Id)(userId).pipe(Effect.flatMap(TiboService.getTiboProactive), Effect.orDie)),
+      tiboSetUnread: (userId: string, unread: boolean) =>
+        exec(
+          Effect.all({
+            userId: Schema.decodeUnknownEffect(Id)(userId),
+            unread: Schema.decodeUnknownEffect(Schema.Boolean)(unread),
+          }).pipe(
+            Effect.flatMap(({ userId, unread }) => TiboService.setTiboUnread(userId, unread)),
+            Effect.as({ ok: true as const }),
+            Effect.orDie,
+          ),
+        ),
+      tiboLastActive: (userId: string) =>
+        exec(
+          Schema.decodeUnknownEffect(Id)(userId).pipe(
+            Effect.flatMap(TiboService.getLastActiveAt),
+            Effect.map((lastActiveAt) => ({ lastActiveAt })),
+            Effect.orDie,
+          ),
+        ),
       pendingTiboEvents: () =>
         exec(TiboService.pendingTiboEvents(TIBO_EVENT_BATCH).pipe(Effect.map((events) => ({ events })))),
       tiboEventsDone: (ids: readonly string[]) =>

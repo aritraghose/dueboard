@@ -23,7 +23,7 @@ const LOG_DAYS = 30;
 
 export type CheckInOutcome = "sending" | "sent" | SkipReason;
 
-export type AgentStateKey = "proactive_plan" | "last_seen_at" | "read_seq";
+export type AgentStateKey = "proactive_plan" | "last_seen_at" | "read_seq" | "unread_synced";
 
 export interface CheckInRow {
   readonly id: string;

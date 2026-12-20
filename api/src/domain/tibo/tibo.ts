@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, ne } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import { AiUsageTotals, TiboEvents, TiboWipes, UserSettings } from "../../schema.ts";
 import { type AiModel, modelForFamily } from "../core/ai-models.ts";
@@ -174,4 +174,23 @@ export const clearTiboEvents = Effect.fn("clearTiboEvents")(function* (ids: read
     .delete(TiboEvents)
     .where(inArray(TiboEvents.id, [...ids]))
     .pipe(orDieOnDbError);
+});
+
+export const setTiboUnread = Effect.fn("setTiboUnread")(function* (userId: string, unread: boolean) {
+  const db = yield* Database;
+  yield* db
+    .update(UserSettings)
+    .set({ tiboUnread: unread })
+    .where(and(eq(UserSettings.userId, userId), ne(UserSettings.tiboUnread, unread)))
+    .pipe(orDieOnDbError);
+});
+
+export const getLastActiveAt = Effect.fn("getLastActiveAt")(function* (userId: string) {
+  const db = yield* Database;
+  const [row] = yield* db
+    .select({ lastActiveAt: UserSettings.lastActiveAt })
+    .from(UserSettings)
+    .where(eq(UserSettings.userId, userId))
+    .pipe(orDieOnDbError);
+  return row?.lastActiveAt?.getTime() ?? null;
 });

@@ -101,6 +101,8 @@ export interface DomainBinding {
   tiboProfile(userId: string): Promise<TiboProfile>;
   tiboTurn(userId: string, units: number): Promise<{ allowed: boolean; usage: AiUsageJson; profile: TiboProfile }>;
   tiboProactive(userId: string): Promise<TiboProactiveContext>;
+  tiboSetUnread(userId: string, unread: boolean): Promise<{ ok: true }>;
+  tiboLastActive(userId: string): Promise<{ lastActiveAt: number | null }>;
   pendingTiboEvents(): Promise<{ events: TiboEventJson[] }>;
   tiboEventsDone(ids: readonly string[]): Promise<{ ok: true }>;
   pendingWipes(): Promise<{ userIds: string[] }>;
@@ -135,6 +137,8 @@ export const tiboClient = (domain: DomainBinding) => ({
   profile: (userId: string) => domain.tiboProfile(userId),
   turn: (userId: string, units: number) => domain.tiboTurn(userId, units),
   proactive: (userId: string) => domain.tiboProactive(userId),
+  setUnread: (userId: string, unread: boolean) => domain.tiboSetUnread(userId, unread),
+  lastActive: (userId: string) => domain.tiboLastActive(userId).then(({ lastActiveAt }) => lastActiveAt),
   pendingEvents: () => domain.pendingTiboEvents(),
   eventsDone: (ids: readonly string[]) => domain.tiboEventsDone(ids),
   pendingWipes: () => domain.pendingWipes(),

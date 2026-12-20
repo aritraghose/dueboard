@@ -12,9 +12,11 @@ import {
   parsePlanFingerprint,
   planFingerprint,
   QUIET_MS,
+  resolveLocalGate,
   STALE_MS,
   slotStillPlanned,
   slotTime,
+  syncTiboUnread,
 } from "./proactive-rules.ts";
 import type { DayJson, HabitOnDayJson, TaskJson } from "./views.ts";
 
@@ -125,6 +127,189 @@ describe("gate", () => {
     expect(parsePlanFingerprint(null)).toBeNull();
     expect(parsePlanFingerprint("{broken")).toBeNull();
     expect(parsePlanFingerprint("{}")).toBeNull();
+  });
+});
+
+describe("resolveLocalGate dormancy fallback", () => {
+  const now = at("2026-11-04T13:00:30Z");
+  const base = {
+    now,
+    at: at("2026-11-04T13:00:00Z"),
+    lastMessageAt: now - 5 * 60 * 60_000,
+    busy: false,
+    lastSeenAt: now - 6 * 24 * 60 * 60_000,
+  };
+
+  test("never reads Neon while DO last_seen_at is within 7 days", async () => {
+    let reads = 0;
+    const updated: number[] = [];
+    const hooks = {
+      readLastActive: async () => {
+        reads += 1;
+        return now;
+      },
+      updateLastSeen: (value: number) => {
+        updated.push(value);
+      },
+    };
+
+    expect(await resolveLocalGate(base, hooks)).toEqual({ kind: "proceed" });
+    expect(await resolveLocalGate({ ...base, busy: true }, hooks)).toEqual({ kind: "skip", reason: "busy" });
+    expect(await resolveLocalGate({ ...base, lastMessageAt: now - 60_000 }, hooks)).toEqual({
+      kind: "skip",
+      reason: "quiet",
+    });
+    expect(await resolveLocalGate({ ...base, now: base.at + STALE_MS + 1 }, hooks)).toEqual({
+      kind: "skip",
+      reason: "stale",
+    });
+    expect(reads).toBe(0);
+    expect(updated).toEqual([]);
+  });
+
+  test("reads Neon only past 7 days and refreshes last_seen_at when active on the web app", async () => {
+    let reads = 0;
+    const updated: number[] = [];
+    const activeAt = now - 2 * 60 * 60_000;
+    const result = await resolveLocalGate(
+      { ...base, lastSeenAt: now - DORMANT_MS - 1 },
+      {
+        readLastActive: async () => {
+          reads += 1;
+          return activeAt;
+        },
+        updateLastSeen: (value) => updated.push(value),
+      },
+    );
+    expect(result).toEqual({ kind: "proceed" });
+    expect(reads).toBe(1);
+    expect(updated).toEqual([activeAt]);
+  });
+
+  test("marks dormant when Neon last_active_at is also past 7 days or missing", async () => {
+    let reads = 0;
+    const updated: number[] = [];
+    const hooks = (lastActive: number | null) => ({
+      readLastActive: async () => {
+        reads += 1;
+        return lastActive;
+      },
+      updateLastSeen: (value: number) => updated.push(value),
+    });
+
+    expect(await resolveLocalGate({ ...base, lastSeenAt: now - DORMANT_MS - 1 }, hooks(now - DORMANT_MS - 1))).toEqual({
+      kind: "skip",
+      reason: "dormant",
+    });
+    expect(await resolveLocalGate({ ...base, lastSeenAt: null }, hooks(null))).toEqual({
+      kind: "skip",
+      reason: "dormant",
+    });
+    expect(reads).toBe(2);
+    expect(updated).toEqual([]);
+  });
+
+  test("returns error instead of marking dormant when Neon lookup fails", async () => {
+    const boom = new Error("neon unavailable");
+    const result = await resolveLocalGate(
+      { ...base, lastSeenAt: now - DORMANT_MS - 1 },
+      {
+        readLastActive: async () => {
+          throw boom;
+        },
+        updateLastSeen: () => {},
+      },
+    );
+    expect(result).toEqual({ kind: "error", error: boom });
+  });
+});
+
+describe("syncTiboUnread", () => {
+  const harness = () => {
+    let synced: string | null = null;
+    const writes: boolean[] = [];
+    let failNext = false;
+    return {
+      writes,
+      get synced() {
+        return synced;
+      },
+      failOnce() {
+        failNext = true;
+      },
+      deps: {
+        getSynced: () => synced,
+        setSynced: (value: "0" | "1") => {
+          synced = value;
+        },
+        clearSynced: () => {
+          synced = null;
+        },
+        write: async (unread: boolean) => {
+          if (failNext) {
+            failNext = false;
+            throw new Error("db error");
+          }
+          writes.push(unread);
+        },
+      },
+    };
+  };
+
+  test("writes to Neon only once per unread spell and clears on read", async () => {
+    const h = harness();
+
+    // Reading while already clean (unset defaults to false) never writes.
+    expect(await syncTiboUnread(h.deps, false)).toBe(false);
+    expect(h.writes).toEqual([]);
+
+    // Multiple bubbles / onClose during one unread spell write true only once.
+    expect(await syncTiboUnread(h.deps, true)).toBe(true);
+    expect(await syncTiboUnread(h.deps, true)).toBe(false);
+    expect(await syncTiboUnread(h.deps, true)).toBe(false);
+    expect(h.writes).toEqual([true]);
+
+    // Opening Tibo and sending read clears it once; extra reads don't re-write.
+    expect(await syncTiboUnread(h.deps, false)).toBe(true);
+    expect(await syncTiboUnread(h.deps, false)).toBe(false);
+    expect(h.writes).toEqual([true, false]);
+
+    // A later unread spell writes true again.
+    expect(await syncTiboUnread(h.deps, true)).toBe(true);
+    expect(h.writes).toEqual([true, false, true]);
+  });
+
+  test("retries after a failed Neon write without clobbering a newer state", async () => {
+    const h = harness();
+    h.failOnce();
+    expect(await syncTiboUnread(h.deps, true)).toBe(false);
+    expect(h.synced).toBeNull();
+    expect(await syncTiboUnread(h.deps, true)).toBe(true);
+    expect(h.writes).toEqual([true]);
+
+    // If a slow write(true) fails after a newer write(false) succeeded, keep "0".
+    let rejectFirst!: (error: Error) => void;
+    const h2 = harness();
+    let call = 0;
+    const deps = {
+      ...h2.deps,
+      write: (unread: boolean) => {
+        call += 1;
+        if (call === 1) {
+          return new Promise<void>((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        h2.writes.push(unread);
+        return Promise.resolve();
+      },
+    };
+    const first = syncTiboUnread(deps, true);
+    expect(await syncTiboUnread(deps, false)).toBe(true);
+    rejectFirst(new Error("late failure"));
+    expect(await first).toBe(false);
+    expect(h2.synced).toBe("0");
+    expect(h2.writes).toEqual([false]);
   });
 });
 
