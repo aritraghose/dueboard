@@ -43,7 +43,7 @@ function Document(props: Readonly<{ children: ReactNode }>) {
         <ScriptOnce>{themeScript}</ScriptOnce>
       </head>
       <body>
-        <RegistryProvider>
+        <RegistryProvider defaultIdleTTL={60_000}>
           <ThemeProvider>
             <MotionConfig reducedMotion="user">
               <TooltipProvider>

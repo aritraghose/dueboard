@@ -1,15 +1,16 @@
 import type { Settings } from "@dueboard/api/rpc";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Exit from "effect/Exit";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { useEffect, useMemo } from "react";
+import { useContext, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import { ApiClient } from "../rpc-client.ts";
 
-const bootstrapAtom = ApiClient.mutation("Bootstrap");
+const bootstrapAtom = ApiClient.mutation("Bootstrap").pipe(Atom.keepAlive);
 
 export const savedSettingsAtom = Atom.make<Settings | undefined>(undefined).pipe(Atom.keepAlive);
+const bootstrappedZoneAtom = Atom.make<string | null>(null).pipe(Atom.keepAlive);
 
 export const browserTimeZone = (): string => {
   try {
@@ -20,15 +21,19 @@ export const browserTimeZone = (): string => {
 };
 
 export function useRunBootstrap() {
+  const registry = useContext(RegistryContext);
   const bootstrap = useAtomSet(bootstrapAtom, { mode: "promiseExit" });
   useEffect(() => {
-    void bootstrap({
-      payload: { timeZone: browserTimeZone() },
-      reactivityKeys: ["settings", "tags"],
-    }).then((exit) => {
-      if (Exit.isFailure(exit)) toast.error("Couldn't load your settings. Try reloading.");
+    const timeZone = browserTimeZone();
+    if (registry.get(bootstrappedZoneAtom) === timeZone) return;
+    registry.set(bootstrappedZoneAtom, timeZone);
+    void bootstrap({ payload: { timeZone } }).then((exit) => {
+      if (Exit.isFailure(exit)) {
+        registry.set(bootstrappedZoneAtom, null);
+        toast.error("Couldn't load your settings. Try reloading.");
+      }
     });
-  }, [bootstrap]);
+  }, [bootstrap, registry]);
 }
 
 export function useBootstrap() {
@@ -36,6 +41,10 @@ export function useBootstrap() {
   const saved = useAtomValue(savedSettingsAtom);
   const value = AsyncResult.isSuccess(result) ? result.value : undefined;
   return useMemo(() => (value && saved ? { tags: value.tags, settings: saved } : value), [value, saved]);
+}
+
+export function useBootstrapFailed(): boolean {
+  return AsyncResult.isFailure(useAtomValue(bootstrapAtom));
 }
 
 export function useTimeZone(): string {

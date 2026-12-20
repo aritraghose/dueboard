@@ -13,6 +13,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -20,7 +21,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApiClient } from "../rpc-client.ts";
-import { useBootstrap } from "./use-bootstrap.ts";
+import { useBootstrap, useBootstrapFailed } from "./use-bootstrap.ts";
 
 const TASKS = ["tasks"];
 const TAGS = ["tags"];
@@ -31,6 +32,10 @@ export const unscheduledAtom = ApiClient.query("ListUnscheduledTasks", {}, { rea
 export const taskAtom = (id: string) => ApiClient.query("GetTask", { id }, { reactivityKeys: TASKS });
 
 const tagsAtom = ApiClient.query("ListTags", undefined, { reactivityKeys: TAGS });
+const noTagsAtom = Atom.make(AsyncResult.initial()) as unknown as typeof tagsAtom;
+const tagVersionAtom = ApiClient.runtime.factory
+  .withReactivity(TAGS)(Atom.make((get) => Option.match(get.self<number>(), { onNone: () => 0, onSome: (n) => n + 1 })))
+  .pipe(Atom.keepAlive);
 
 const removedTasksAtom = Atom.make({ ids: new Set<string>() as ReadonlySet<string> }).pipe(Atom.keepAlive);
 
@@ -62,8 +67,12 @@ export const taskListAtom = Atom.family(
 
 export function useTags(): readonly Tag[] | undefined {
   const bootstrap = useBootstrap();
-  const result = useAtomValue(tagsAtom);
-  return AsyncResult.isSuccess(result) ? result.value : bootstrap?.tags;
+  const bootstrapFailed = useBootstrapFailed();
+  const tagVersion = useAtomValue(tagVersionAtom);
+  const needsQuery = tagVersion > 0 || bootstrapFailed;
+  const result = useAtomValue(needsQuery ? tagsAtom : noTagsAtom);
+  if (needsQuery && AsyncResult.isSuccess(result)) return result.value;
+  return bootstrap?.tags;
 }
 
 export function useTagMap(): ReadonlyMap<string, Tag> {
