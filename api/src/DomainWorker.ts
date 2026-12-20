@@ -106,8 +106,6 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
       );
     const actor = (userId: string) => Schema.decodeUnknownEffect(Id)(userId).pipe(Effect.orDie);
 
-    const handlers = yield* ApiRpcs.toHandlers(apiHandlers).pipe(Effect.provide(services));
-
     let nextRequestId = 0;
 
     return {
@@ -123,6 +121,8 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
           const decoded = yield* Schema.decodeUnknownEffect(rpc.payloadSchema as Schema.Codec<unknown, unknown>)(
             payload,
           ).pipe(Effect.mapError((error) => ({ tag: "InvalidInput", message: error.message })));
+          // Built per call: handlers cached at init stalled Tibo's first run() after a cold start for minutes.
+          const handlers = yield* ApiRpcs.toHandlers(apiHandlers).pipe(Effect.provide(services));
           const handler = yield* ApiRpcs.accessHandler(name).pipe(
             Effect.provide(handlers),
           ) as unknown as Effect.Effect<AnyHandler>;
