@@ -61,12 +61,14 @@ export function TaskDialog({
   const close = () => onOpenChange(false);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] gap-0! overflow-y-auto p-0! sm:max-w-lg!">
-        {target?.mode === "edit" && (
-          <EditTask key={target.task.id} initial={target.task} today={today} onClose={close} />
-        )}
-        {target?.mode === "create" && <CreateTask key={version} date={target.date} today={today} onClose={close} />}
-      </DialogContent>
+      {open && target && (
+        <DialogContent className="max-h-[calc(100dvh-2rem)] gap-0! overflow-y-auto p-0! sm:max-w-lg!">
+          {target.mode === "edit" && (
+            <EditTask key={target.task.id} initial={target.task} today={today} onClose={close} />
+          )}
+          {target.mode === "create" && <CreateTask key={version} date={target.date} today={today} onClose={close} />}
+        </DialogContent>
+      )}
     </Dialog>
   );
 }

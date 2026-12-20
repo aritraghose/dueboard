@@ -18,17 +18,14 @@ import {
   TimerIcon,
 } from "lucide-react";
 import { LayoutGroup, motion } from "motion/react";
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DayStepper, NowClock } from "@/components/day-navigator";
 import { SessionIndicator, SessionList, SessionWidget } from "@/components/focus-session";
-import { GoalDialog } from "@/components/goal-dialog";
 import { CompletedGoals, DayGoalCards } from "@/components/goal-progress";
-import { HabitDialog } from "@/components/habit-dialog";
 import { DueHabits, SettledHabits } from "@/components/habit-section";
 import { LiveCard } from "@/components/live-card";
 import { TagChip } from "@/components/tag-chip";
 import { TagFilter } from "@/components/tag-filter";
-import { TaskDialog } from "@/components/task-card";
 import { TaskList } from "@/components/task-list";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,7 +33,6 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { UpcomingSheet } from "@/components/upcoming-sheet";
 import { ViewControls } from "@/components/view-controls";
 import { useTimeZone } from "@/hooks/use-bootstrap";
 import { dayUnscheduledAtom, notesCountAtom, sessionsForDayAtom, tasksForDayAtom } from "@/hooks/use-day";
@@ -55,6 +51,13 @@ import { formatDay, isLocalDate, type LocalDate } from "@/lib/dates";
 import { noteCount } from "@/lib/notes";
 import { formatMinutes, groupByTag, sortTasks } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
+
+const GoalDialog = lazy(() => import("@/components/goal-dialog").then((module) => ({ default: module.GoalDialog })));
+const HabitDialog = lazy(() => import("@/components/habit-dialog").then((module) => ({ default: module.HabitDialog })));
+const TaskDialog = lazy(() => import("@/components/task-card").then((module) => ({ default: module.TaskDialog })));
+const UpcomingSheet = lazy(() =>
+  import("@/components/upcoming-sheet").then((module) => ({ default: module.UpcomingSheet })),
+);
 
 type NowSearch = {
   date?: LocalDate | undefined;
@@ -211,43 +214,51 @@ function Now() {
               )}
             </CardContent>
           </Card>
-          {today && (
-            <UpcomingSheet
-              open={upcomingOpen}
-              onOpenChange={setUpcomingOpen}
-              today={today}
-              onOpenDay={changeDate}
-              onOpenTask={dialog.openTask}
-              onEditHabit={habitDialog.openHabit}
-              onEditGoal={goalDialog.openGoal}
-            />
+          {today && upcomingOpen && (
+            <Suspense fallback={null}>
+              <UpcomingSheet
+                open={upcomingOpen}
+                onOpenChange={setUpcomingOpen}
+                today={today}
+                onOpenDay={changeDate}
+                onOpenTask={dialog.openTask}
+                onEditHabit={habitDialog.openHabit}
+                onEditGoal={goalDialog.openGoal}
+              />
+            </Suspense>
           )}
-          {today && (
-            <TaskDialog
-              target={dialog.target}
-              open={dialog.open}
-              version={dialog.version}
-              onOpenChange={dialog.setOpen}
-              today={today}
-            />
+          {today && dialog.open && (
+            <Suspense fallback={null}>
+              <TaskDialog
+                target={dialog.target}
+                open={dialog.open}
+                version={dialog.version}
+                onOpenChange={dialog.setOpen}
+                today={today}
+              />
+            </Suspense>
           )}
-          {today && (
-            <GoalDialog
-              target={goalDialog.target}
-              open={goalDialog.open}
-              version={goalDialog.version}
-              onOpenChange={goalDialog.setOpen}
-              today={today}
-            />
+          {today && goalDialog.open && (
+            <Suspense fallback={null}>
+              <GoalDialog
+                target={goalDialog.target}
+                open={goalDialog.open}
+                version={goalDialog.version}
+                onOpenChange={goalDialog.setOpen}
+                today={today}
+              />
+            </Suspense>
           )}
-          {today && (
-            <HabitDialog
-              target={habitDialog.target}
-              open={habitDialog.open}
-              version={habitDialog.version}
-              onOpenChange={habitDialog.setOpen}
-              today={today}
-            />
+          {today && habitDialog.open && (
+            <Suspense fallback={null}>
+              <HabitDialog
+                target={habitDialog.target}
+                open={habitDialog.open}
+                version={habitDialog.version}
+                onOpenChange={habitDialog.setOpen}
+                today={today}
+              />
+            </Suspense>
           )}
         </TabsContent>
 

@@ -13,11 +13,10 @@ import {
   XIcon,
 } from "lucide-react";
 import { LayoutGroup } from "motion/react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { CreateButton, Page, PageEmpty, PageHeader } from "@/components/page";
 import { TagChip } from "@/components/tag-chip";
 import { TagFilter } from "@/components/tag-filter";
-import { TaskDialog } from "@/components/task-card";
 import { TaskList } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
@@ -42,6 +41,8 @@ import { useViewOptions, type ViewOptions } from "@/hooks/use-view-options";
 import { type LocalDate, localDateOf } from "@/lib/dates";
 import { dayHeading, groupByDay, groupByTag, sortTasks, type TaskGroup, upcomingDay } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
+
+const TaskDialog = lazy(() => import("@/components/task-card").then((module) => ({ default: module.TaskDialog })));
 
 const VIEWS = ["all", "upcoming", "unscheduled", "settled"] as const;
 type View = (typeof VIEWS)[number];
@@ -163,14 +164,16 @@ function Tasks() {
             display={display}
           />
         )}
-        {today && (
-          <TaskDialog
-            target={dialog.target}
-            open={dialog.open}
-            version={dialog.version}
-            onOpenChange={dialog.setOpen}
-            today={today}
-          />
+        {today && dialog.open && (
+          <Suspense fallback={null}>
+            <TaskDialog
+              target={dialog.target}
+              open={dialog.open}
+              version={dialog.version}
+              onOpenChange={dialog.setOpen}
+              today={today}
+            />
+          </Suspense>
         )}
       </div>
     </Page>

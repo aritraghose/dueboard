@@ -1,15 +1,16 @@
 import type { Tag } from "@dueboard/api/rpc";
 import { format } from "date-fns";
 import { CalendarIcon, CheckIcon, ChevronDownIcon, PencilIcon, PlusIcon, StarIcon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { TagDialog, type TagDialogTarget } from "@/components/tag-dialog";
 import { Button } from "@/components/ui/button";
-import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useTags } from "@/hooks/use-tasks";
 import { formatDay, type LocalDate, WEEK_STARTS_ON } from "@/lib/dates";
 import { IMPORTANCE_LABEL } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
+
+const Calendar = lazy(() => import("@/components/ui/calendar").then((module) => ({ default: module.Calendar })));
 
 export function TagSelect({ value, onSelect }: { value: string; onSelect: (tag: Tag) => void }) {
   const tags = useTags();
@@ -139,19 +140,23 @@ export function DateField({
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-auto! p-0!">
-          <Calendar
-            mode="single"
-            selected={value ? toDate(value) : undefined}
-            defaultMonth={toDate(value ?? min ?? today)}
-            weekStartsOn={WEEK_STARTS_ON}
-            disabled={disabled}
-            today={toDate(today)}
-            onSelect={(date) => {
-              if (date) onChange(toLocalDate(date));
-              setOpen(false);
-            }}
-            autoFocus
-          />
+          {open && (
+            <Suspense fallback={<div className="h-72 w-64" />}>
+              <Calendar
+                mode="single"
+                selected={value ? toDate(value) : undefined}
+                defaultMonth={toDate(value ?? min ?? today)}
+                weekStartsOn={WEEK_STARTS_ON}
+                disabled={disabled}
+                today={toDate(today)}
+                onSelect={(date) => {
+                  if (date) onChange(toLocalDate(date));
+                  setOpen(false);
+                }}
+                autoFocus
+              />
+            </Suspense>
+          )}
         </PopoverContent>
       </Popover>
       {value !== null && !required && (

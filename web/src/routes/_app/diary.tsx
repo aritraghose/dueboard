@@ -1,15 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { format } from "date-fns";
 import { CalendarSearchIcon } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { DiaryView } from "@/components/diary-view";
 import { Page, PageHeader } from "@/components/page";
 import { Button } from "@/components/ui/button";
-import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useTimeZone } from "@/hooks/use-bootstrap";
 import { useToday } from "@/hooks/use-now";
 import { isLocalDate, type LocalDate, todayIn, WEEK_STARTS_ON } from "@/lib/dates";
+
+const Calendar = lazy(() => import("@/components/ui/calendar").then((module) => ({ default: module.Calendar })));
 
 export const Route = createFileRoute("/_app/diary")({
   validateSearch: (search: Record<string, unknown>): { day?: LocalDate | undefined } => ({
@@ -45,19 +46,23 @@ function Diary() {
               </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-auto! p-0!">
-              <Calendar
-                mode="single"
-                selected={day ? toDate(day) : undefined}
-                defaultMonth={toDate(day ?? today)}
-                weekStartsOn={WEEK_STARTS_ON}
-                disabled={{ after: toDate(today) }}
-                today={toDate(today)}
-                onSelect={(date) => {
-                  if (date) jump(format(date, "yyyy-MM-dd") as LocalDate);
-                  setOpen(false);
-                }}
-                autoFocus
-              />
+              {open && (
+                <Suspense fallback={<div className="h-72 w-64" />}>
+                  <Calendar
+                    mode="single"
+                    selected={day ? toDate(day) : undefined}
+                    defaultMonth={toDate(day ?? today)}
+                    weekStartsOn={WEEK_STARTS_ON}
+                    disabled={{ after: toDate(today) }}
+                    today={toDate(today)}
+                    onSelect={(date) => {
+                      if (date) jump(format(date, "yyyy-MM-dd") as LocalDate);
+                      setOpen(false);
+                    }}
+                    autoFocus
+                  />
+                </Suspense>
+              )}
             </PopoverContent>
           </Popover>
         </PageHeader>

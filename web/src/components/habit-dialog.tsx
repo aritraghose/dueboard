@@ -46,20 +46,31 @@ export function HabitDialog({
   onOpenChange: (open: boolean) => void;
   today: LocalDate;
 }) {
-  const color = useHabitColor();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-tag={color} className="max-h-[calc(100dvh-2rem)] gap-0! overflow-y-auto p-0! sm:max-w-lg!">
-        {target && (
-          <HabitForm
-            key={version}
-            habit={target.mode === "edit" ? target.habit : null}
-            today={today}
-            onClose={() => onOpenChange(false)}
-          />
-        )}
-      </DialogContent>
+      {open && target && (
+        <HabitDialogBody target={target} version={version} today={today} onClose={() => onOpenChange(false)} />
+      )}
     </Dialog>
+  );
+}
+
+function HabitDialogBody({
+  target,
+  version,
+  today,
+  onClose,
+}: {
+  target: HabitDialogTarget;
+  version: number;
+  today: LocalDate;
+  onClose: () => void;
+}) {
+  const color = useHabitColor();
+  return (
+    <DialogContent data-tag={color} className="max-h-[calc(100dvh-2rem)] gap-0! overflow-y-auto p-0! sm:max-w-lg!">
+      <HabitForm key={version} habit={target.mode === "edit" ? target.habit : null} today={today} onClose={onClose} />
+    </DialogContent>
   );
 }
 

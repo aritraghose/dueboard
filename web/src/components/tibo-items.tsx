@@ -14,11 +14,8 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import * as React from "react";
-import { GoalDialog } from "@/components/goal-dialog";
 import { GoalBar, GoalMeta } from "@/components/goal-progress";
-import { HabitDialog } from "@/components/habit-dialog";
 import { HabitRing } from "@/components/habit-ring";
-import { TaskDialog } from "@/components/task-card";
 import { TaskMeta } from "@/components/task-list";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Trace, TraceIcon, TraceLine } from "@/components/ui/trace";
@@ -34,6 +31,16 @@ import type { LocalDate } from "@/lib/dates";
 import { roundPercent } from "@/lib/goals";
 import { isOverdue } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
+
+const GoalDialog = React.lazy(() =>
+  import("@/components/goal-dialog").then((module) => ({ default: module.GoalDialog })),
+);
+const HabitDialog = React.lazy(() =>
+  import("@/components/habit-dialog").then((module) => ({ default: module.HabitDialog })),
+);
+const TaskDialog = React.lazy(() =>
+  import("@/components/task-card").then((module) => ({ default: module.TaskDialog })),
+);
 
 type Openers = {
   readonly today: LocalDate | null;
@@ -56,8 +63,8 @@ export function TiboItemsProvider({ children }: { children: React.ReactNode }) {
   return (
     <ItemsContext.Provider value={openers}>
       {children}
-      {today && (
-        <>
+      {today && task.open && (
+        <React.Suspense fallback={null}>
           <TaskDialog
             target={task.target}
             open={task.open}
@@ -65,6 +72,10 @@ export function TiboItemsProvider({ children }: { children: React.ReactNode }) {
             onOpenChange={task.setOpen}
             today={today}
           />
+        </React.Suspense>
+      )}
+      {today && habit.open && (
+        <React.Suspense fallback={null}>
           <HabitDialog
             target={habit.target}
             open={habit.open}
@@ -72,6 +83,10 @@ export function TiboItemsProvider({ children }: { children: React.ReactNode }) {
             onOpenChange={habit.setOpen}
             today={today}
           />
+        </React.Suspense>
+      )}
+      {today && goal.open && (
+        <React.Suspense fallback={null}>
           <GoalDialog
             target={goal.target}
             open={goal.open}
@@ -79,7 +94,7 @@ export function TiboItemsProvider({ children }: { children: React.ReactNode }) {
             onOpenChange={goal.setOpen}
             today={today}
           />
-        </>
+        </React.Suspense>
       )}
     </ItemsContext.Provider>
   );

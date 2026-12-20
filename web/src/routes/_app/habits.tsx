@@ -14,9 +14,8 @@ import {
   RepeatIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { HabitDialog } from "@/components/habit-dialog";
 import { HabitRing } from "@/components/habit-ring";
 import { CreateButton, Page, PageEmpty, PageHeader } from "@/components/page";
 import {
@@ -49,6 +48,8 @@ import { failureMessage } from "@/hooks/use-tasks";
 import { addDays, formatDay, type LocalDate, startOfWeek } from "@/lib/dates";
 import { progressHint, streakUnit } from "@/lib/habits";
 import { cn } from "@/lib/utils";
+
+const HabitDialog = lazy(() => import("@/components/habit-dialog").then((module) => ({ default: module.HabitDialog })));
 
 const STATUS_LABEL: Record<HabitStatus, string> = { active: "Active", paused: "Paused", archived: "Archived" };
 const STATUSES = ["active", "paused", "archived"] as const;
@@ -144,14 +145,16 @@ function Habits() {
         </ul>
       )}
 
-      {today && (
-        <HabitDialog
-          target={dialog.target}
-          open={dialog.open}
-          version={dialog.version}
-          onOpenChange={dialog.setOpen}
-          today={today}
-        />
+      {today && dialog.open && (
+        <Suspense fallback={null}>
+          <HabitDialog
+            target={dialog.target}
+            open={dialog.open}
+            version={dialog.version}
+            onOpenChange={dialog.setOpen}
+            today={today}
+          />
+        </Suspense>
       )}
     </Page>
   );

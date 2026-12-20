@@ -15,9 +15,8 @@ import {
   TargetIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { DeleteGoalDialog, GoalDialog } from "@/components/goal-dialog";
 import { GoalBar, GoalCheck, GoalMeta, GoalSlider } from "@/components/goal-progress";
 import { CreateButton, Page, PageEmpty, PageHeader } from "@/components/page";
 import { AlertDialog } from "@/components/ui/alert-dialog";
@@ -41,6 +40,11 @@ import { failureMessage } from "@/hooks/use-tasks";
 import { formatDay, type LocalDate, localDateOf } from "@/lib/dates";
 import { amountHint, roundPercent } from "@/lib/goals";
 import { cn } from "@/lib/utils";
+
+const GoalDialog = lazy(() => import("@/components/goal-dialog").then((module) => ({ default: module.GoalDialog })));
+const DeleteGoalDialog = lazy(() =>
+  import("@/components/goal-dialog").then((module) => ({ default: module.DeleteGoalDialog })),
+);
 
 const STATUS_LABEL: Record<GoalStatus, string> = { active: "Active", paused: "Paused", completed: "Completed" };
 const STATUSES: readonly GoalStatus[] = ["active", "paused", "completed"];
@@ -147,14 +151,16 @@ function Goals() {
         </ul>
       )}
 
-      {today && (
-        <GoalDialog
-          target={dialog.target}
-          open={dialog.open}
-          version={dialog.version}
-          onOpenChange={dialog.setOpen}
-          today={today}
-        />
+      {today && dialog.open && (
+        <Suspense fallback={null}>
+          <GoalDialog
+            target={dialog.target}
+            open={dialog.open}
+            version={dialog.version}
+            onOpenChange={dialog.setOpen}
+            today={today}
+          />
+        </Suspense>
       )}
     </Page>
   );
@@ -417,9 +423,13 @@ function GoalActions({ goal, onEdit }: { goal: Goal; onEdit: () => void }) {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <DeleteGoalDialog goal={goal} onOpenChange={setConfirming} />
-      </AlertDialog>
+      {confirming && (
+        <AlertDialog open={confirming} onOpenChange={setConfirming}>
+          <Suspense fallback={null}>
+            <DeleteGoalDialog goal={goal} onOpenChange={setConfirming} />
+          </Suspense>
+        </AlertDialog>
+      )}
     </>
   );
 }

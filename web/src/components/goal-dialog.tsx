@@ -68,18 +68,34 @@ export function GoalDialog({
   onOpenChange: (open: boolean) => void;
   today: LocalDate;
 }) {
-  const color = useGoalColor();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-tag={color} className="max-h-[calc(100dvh-2rem)] gap-0! overflow-y-auto p-0! sm:max-w-lg!">
-        {target?.mode === "edit" && (
-          <EditGoal key={version} goal={target.goal} today={today} onClose={() => onOpenChange(false)} />
-        )}
-        {target?.mode === "create" && (
-          <GoalForm key={version} goal={null} savedLinks={[]} today={today} onClose={() => onOpenChange(false)} />
-        )}
-      </DialogContent>
+      {open && target && (
+        <GoalDialogBody target={target} version={version} today={today} onClose={() => onOpenChange(false)} />
+      )}
     </Dialog>
+  );
+}
+
+function GoalDialogBody({
+  target,
+  version,
+  today,
+  onClose,
+}: {
+  target: GoalDialogTarget;
+  version: number;
+  today: LocalDate;
+  onClose: () => void;
+}) {
+  const color = useGoalColor();
+  return (
+    <DialogContent data-tag={color} className="max-h-[calc(100dvh-2rem)] gap-0! overflow-y-auto p-0! sm:max-w-lg!">
+      {target.mode === "edit" && <EditGoal key={version} goal={target.goal} today={today} onClose={onClose} />}
+      {target.mode === "create" && (
+        <GoalForm key={version} goal={null} savedLinks={[]} today={today} onClose={onClose} />
+      )}
+    </DialogContent>
   );
 }
 
