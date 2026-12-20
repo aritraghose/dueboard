@@ -51,6 +51,11 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
     main: import.meta.filename,
     workersDev: false,
     dev: { port: DEV_PORTS.DomainWorker },
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocationLogs: true },
+      traces: { enabled: true },
+    },
   },
   Effect.gen(function* () {
     const conn = yield* Cloudflare.Hyperdrive.Connect(Hyperdrive);

@@ -49,6 +49,11 @@ export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()
     main: import.meta.filename,
     workersDev: false,
     dev: { port: DEV_PORTS.ApiWorker },
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocationLogs: true },
+      traces: { enabled: true },
+    },
     schema: ApiRpcs,
   },
   Effect.gen(function* () {

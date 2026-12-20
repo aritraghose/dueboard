@@ -37,6 +37,12 @@ export const TiboFiles = Cloudflare.R2.Bucket("TiboFiles", {
   ],
 });
 
+export const JobsQueue = Cloudflare.Queues.Queue("JobsQueue");
+
+export const JobsDLQ = Cloudflare.Queues.Queue("JobsDLQ", {
+  messageRetentionPeriod: 14 * 24 * 60 * 60,
+});
+
 const siteHostname = Effect.gen(function* () {
   const baseURL = yield* Config.String("AUTH_BASE_URL");
   if (!URL.canParse(baseURL)) {
@@ -63,6 +69,11 @@ const AgentWorker = Cloudflare.Worker("AgentWorker", {
   main: `${import.meta.dirname}/agent.ts`,
   workersDev: false,
   dev: { port: DEV_PORTS.AgentWorker },
+  observability: {
+    enabled: true,
+    logs: { enabled: true, invocationLogs: true },
+    traces: { enabled: true },
+  },
   env: {
     AI: Cloudflare.Workers.AI(),
     AI_GATEWAY_ID: Effect.map(Gateway, (gateway) => gateway.gatewayId),
@@ -76,6 +87,8 @@ const AgentWorker = Cloudflare.Worker("AgentWorker", {
     DOMAIN: DomainWorker,
     MEMORY: MemoryIndex,
     TIBO_FILES: TiboFiles,
+    JOBS_QUEUE: JobsQueue,
+    JOBS_DLQ_NAME: Effect.map(JobsDLQ, (queue) => queue.queueName),
     TIBO_DEV: Effect.map(ALCHEMY_DEV, (dev) => (dev ? "true" : "false")),
   },
   // Every 6 hours, two minutes before the ApiWorker sweep, so both share one Neon wake-up.

@@ -5,7 +5,11 @@ import type { AgentEnv } from "./AgentWorker.ts";
 import { AskAgentBase } from "./ask/AskAgent.ts";
 import { askEnv } from "./ask-env.ts";
 import { type TiboEventJson, tiboClient } from "./domain-client.ts";
+import { dispatchJobBatch, handleDlqBatch } from "./jobs/dispatch.ts";
+import { createJobRegistry } from "./jobs/registry.ts";
 import { TiboAgent } from "./tibo/TiboAgent.ts";
+
+const jobRegistry = createJobRegistry();
 
 export { TiboAgent };
 
@@ -78,5 +82,22 @@ export default {
     ctx.waitUntil(deliverTiboEvents(env).catch((error: unknown) => console.error("Tibo event delivery failed", error)));
     ctx.waitUntil(syncRelays(env).catch((error: unknown) => console.error("Relay sync failed", error)));
     ctx.waitUntil(wipeDeletedThreads(env).catch((error: unknown) => console.error("Tibo wipe failed", error)));
+  },
+  async queue(batch: MessageBatch<unknown>, env: AgentEnv, _ctx: ExecutionContext) {
+    if (batch.queue === env.JOBS_DLQ_NAME) {
+      handleDlqBatch(batch);
+      return;
+    }
+    await dispatchJobBatch(batch, {
+      registry: jobRegistry,
+      enqueue: async (job, options) => {
+        await env.JOBS_QUEUE.send(
+          job,
+          options?.delaySeconds !== undefined ? { delaySeconds: options.delaySeconds } : undefined,
+        );
+      },
+      getTiboAgent: (userId) => getAgentByName(env.TiboAgent as DurableObjectNamespace<TiboAgent>, userId),
+      domain: env.DOMAIN,
+    });
   },
 };
