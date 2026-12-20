@@ -314,7 +314,8 @@ If it gets slow later, add a materialized per-user inbox.
 - `api/src/models.ts` (`languageModel`, `modelOptions`, `logModelUsage`,
   `readsPdfs`; it replaced `muse.ts`) turns an entry into an AI SDK model,
   always through the stage's AI Gateway:
-  - **Gemini** (`google/gemini-4-hydrogen`, `google/gemini-3.5-flash-lite`),
+  - **Gemini** (`google/gemini-helium`, which replaced `google/gemini-4-hydrogen`
+    on 2026-12-20 as the family's model, and `google/gemini-3.5-flash-lite`),
     BYOK Google AI Studio key (2026-12-20): Gemini's native API, the
     Cloudflare-recommended way. `createAI({ binding: env.AI, id })` from
     `agents/models/ai-sdk` wraps the `@ai-sdk/google` model, which sends

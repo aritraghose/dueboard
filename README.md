@@ -55,7 +55,7 @@ Tibo is a friend who lives in the app: quirky, a little overconfident and funny,
 
 **It reads your files and makes pictures.** Send it photos, PDFs, documents, text or code (up to 10 MB each, 4 per message) by tapping +, pasting, or dropping files into the chat. Tibo keeps the ones that say something lasting about you, such as a timetable or an offer letter, and skips memes and screenshots. It can also make a picture, or edit one you sent, up to 5 a day.
 
-**You choose its model family.** In Settings, pick the family behind Tibo's replies and check-ins: Gemini, Claude, GPT, Muse or Thinking Machines. For now only the Gemini Model Family (Gemini 4 Hydrogen) is open, and it's the default. Each family costs the same messages. Pictures come from Meta's Muse Image, and Tibo's background work runs on Gemini 3.5 Flash-Lite.
+**You choose its model family.** In Settings, pick the family behind Tibo's replies and check-ins: Gemini, Claude, GPT, Muse or Thinking Machines. For now only the Gemini Model Family (Gemini Helium) is open, and it's the default. Each family costs the same messages. Pictures come from Meta's Muse Image, and Tibo's background work runs on Gemini 3.5 Flash-Lite.
 
 **You can see what it's doing.** In the Inbox, Tibo's side panel shows what it's doing right now, the photos and files from your chat, its memories, and a full log of everything it did.
 

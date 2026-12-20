@@ -51,11 +51,11 @@ export interface AiModelInfo {
 const LOW: Readonly<Record<ModelPurpose, ReasoningEffort>> = { reply: "low", memory: "low", ask: "low" };
 
 export const AI_MODEL_INFO = {
-  "google/gemini-4-hydrogen": {
-    label: "Gemini 4 Hydrogen",
+  "google/gemini-helium": {
+    label: "Gemini Helium",
     family: "gemini",
     provider: "google-ai-studio",
-    requestModel: "gemini-4-hydrogen",
+    requestModel: "gemini-helium",
     api: { kind: "google" },
     pdfs: true,
     effort: LOW,
@@ -127,7 +127,7 @@ export interface ModelFamilyInfo {
 
 // Each family's label and the one model Tibo uses for it.
 const FAMILY_MODELS: Record<ModelFamily, { readonly label: string; readonly model: AiModel }> = {
-  gemini: { label: "Gemini Model Family", model: "google/gemini-4-hydrogen" },
+  gemini: { label: "Gemini Model Family", model: "google/gemini-helium" },
   claude: { label: "Claude Model Family", model: "anthropic/claude-opus-5.5" },
   gpt: { label: "GPT Model Family", model: "openai/gpt-5.5" },
   muse: { label: "Muse Model Family", model: "meta/muse-spark-1.3" },
