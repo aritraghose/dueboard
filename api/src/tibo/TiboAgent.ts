@@ -34,7 +34,15 @@ import {
 } from "./attachment-rules.ts";
 import { AttachmentStore, fileContent } from "./attachments.ts";
 import { BUBBLE_DELIMITER, BubbleSplitter, reactionLine, reactionOf, typingDelayMs } from "./bubbles.ts";
-import { buildTurnContext, type ContextSection, RECENT_WINDOW, type TurnContext, withFiles } from "./context.ts";
+import {
+  buildTurnContext,
+  type ContextSection,
+  RECENT_STEP,
+  RECENT_WINDOW,
+  recentWindowStart,
+  type TurnContext,
+  withFiles,
+} from "./context.ts";
 import { addDays, dayIn, startOfDayIn } from "./dates.ts";
 import { devSeedThread } from "./dev-seed.ts";
 import {
@@ -485,6 +493,11 @@ export class TiboAgent extends Agent<AgentEnv> {
     const object = head ? null : await this.files.object(id);
     if (!head && !object) return new Response("Not found", { status: 404 });
     return new Response(object?.body ?? null, { headers: serveHeaders(stored.attachment, download) });
+  }
+
+  /** The messages a turn sees, from a start that stays put between turns (see RECENT_STEP). */
+  private recentWindow(): TiboMessage[] {
+    return this.thread.after(recentWindowStart(this.thread.lastSeq()), RECENT_WINDOW + RECENT_STEP);
   }
 
   private async devRoute(action: string | undefined, request: Request): Promise<Response> {
@@ -1042,7 +1055,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         persona: PERSONA,
         profile: { firstName: context.firstName, timeZone: context.timeZone },
         now,
-        recent: this.thread.latest(RECENT_WINDOW).messages,
+        recent: this.recentWindow(),
         sections,
         turnSections,
       });
@@ -1237,7 +1250,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           console.error("Re-syncing check-in registration failed", error),
         );
       }
-      const recent = this.thread.latest(RECENT_WINDOW).messages;
+      const recent = this.recentWindow();
       const latestUserMessage = recent.findLast((message) => message.role === "user");
       const recall: RecallContext = {
         env: this.env,

@@ -374,8 +374,15 @@ If it gets slow later, add a materialized per-user inbox.
   a turn's second step, whose prefix is identical. So the misses aren't only
   our prompt order; the route or Meta's routing matters too. On Gemini
   (2026-12-20, dev, both before and after the native switch): a turn's first
-  step is 0% cached even seconds after the last turn, its second step after a
-  tool call about 79% (9,122 of 11,598).
+  step was 0% cached even seconds after the last turn, its second step after a
+  tool call about 79% (9,122 of 11,598). Gemini 4 serializes tools, then the
+  system instruction, then the history, matches from the first token, and
+  checkpoints a request about 2,050 tokens before its end, which lands inside
+  the history. The recent window was the last 40 messages, so its first
+  message changed every turn and step 1 never reached the checkpoint. Fixed
+  (2026-12-20) by starting the window on a thread position that moves in
+  steps (`recentWindowStart`, §7.3): step 1 of the next turn now caches about
+  81% (8,815 of 10,882), missing only when the start jumps a step.
 - **Images** (2026-11-05): `muse-image-1.0` through the `custom-meta`
   custom provider (§7.9 Pictures), not the catalog.
 - **Built (step 17)**: `api/src/tibo/` (`TiboAgent.ts`, `thread.ts`, `context.ts`,
@@ -416,7 +423,7 @@ Context is assembled from scratch on every turn and never includes the whole his
 2. **Today snapshot**: today's tasks, due habits and progress, active goals, the running session, the time and date in the user's time zone. Fetched from domain services.
 3. **Story so far**: the latest year, month, week and day summaries (in-progress ones marked "so far"), plus last year's if it fits, compact.
 4. **Relevant memories**: the top memories by meaning (Vectorize, namespace = user id) for what the user wrote since Tibo last spoke, plus their newest importance-3 memories. Superseded memories are excluded. Each has a per-turn ref (`m1`…) for `remember`/`forget`.
-5. **Recent window**: the last ~40 messages, verbatim.
+5. **Recent window**: the last 40 to 59 messages, verbatim. Its start only moves in steps of 20 thread positions (`RECENT_STEP`, `recentWindowStart` in `context.ts`), and trimming to the budget drops 10 messages at a time, so consecutive turns open with the same messages and Gemini's implicit cache reaches past them (§7.1).
 6. **Tools** (§7.4), including `search_conversation(query, from?, to?)` for exact old messages ("what did I say in 2025…"), `remember` and `forget`.
 
 Everything but tools fits `CONTEXT_BUDGET_TOKENS` (12,000, estimated at 4 characters a token): the story (1,600) and memories (900) are capped where they're built (`tibo/recall.ts`), and the recent window drops its oldest messages to fit, never below 10. Under `alchemy dev` each turn logs `Tibo context tokens` per section, tools included.

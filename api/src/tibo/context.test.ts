@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { actionNote, buildTurnContext, toModelMessages } from "./context.ts";
+import {
+  actionNote,
+  buildTurnContext,
+  RECENT_STEP,
+  RECENT_WINDOW,
+  recentWindowStart,
+  TRIM_STEP,
+  toModelMessages,
+} from "./context.ts";
 import { MIN_RECENT_MESSAGES } from "./memory-rules.ts";
 import type { TiboMessage } from "./protocol.ts";
 
@@ -122,6 +130,15 @@ describe("buildTurnContext's budget", () => {
     expect(context.messages.at(-1)).toEqual({ role: "assistant", content: "x".repeat(400) });
   });
 
+  test("trimming drops a fixed chunk, so a growing window keeps its cut", () => {
+    const shorter = buildTurnContext({ persona: "persona", profile, now, recent: thread.slice(0, 38), budget: 3200 });
+    const longer = buildTurnContext({ persona: "persona", profile, now, recent: thread, budget: 3200 });
+    expect(shorter.sizes.dropped).toBeGreaterThan(0);
+    expect(shorter.sizes.dropped % TRIM_STEP).toBe(0);
+    expect(longer.sizes.dropped).toBe(shorter.sizes.dropped);
+    expect(longer.messages.slice(0, shorter.messages.length - 1)).toEqual(shorter.messages.slice(0, -1));
+  });
+
   test("never below the minimum window, even over budget", () => {
     const context = buildTurnContext({ persona: "persona", profile, now, recent: thread, budget: 10 });
     expect(context.sizes.recentMessages).toBe(MIN_RECENT_MESSAGES);
@@ -159,6 +176,27 @@ describe("buildTurnContext's budget", () => {
     expect(first.messages.at(-1)?.content).toContain("1 open task");
     expect(first.messages.at(-1)?.content).toContain("what's on today?");
     expect(second.messages.at(-1)?.content).toContain("0 open tasks");
+  });
+});
+
+describe("recentWindowStart", () => {
+  test("starts at the beginning until the thread outgrows the window", () => {
+    expect(recentWindowStart(0)).toBe(0);
+    expect(recentWindowStart(RECENT_WINDOW + RECENT_STEP - 1)).toBe(0);
+  });
+
+  test("keeps the same start across turns, then jumps a whole step", () => {
+    const starts = Array.from({ length: RECENT_STEP }, (_, index) => recentWindowStart(200 + index));
+    expect(new Set(starts).size).toBe(1);
+    expect(recentWindowStart(200 + RECENT_STEP)).toBe(starts[0]! + RECENT_STEP);
+  });
+
+  test("always covers at least the window and under one more step", () => {
+    for (let last = RECENT_WINDOW; last < 500; last++) {
+      const size = last - recentWindowStart(last);
+      expect(size).toBeGreaterThanOrEqual(RECENT_WINDOW);
+      expect(size).toBeLessThan(RECENT_WINDOW + RECENT_STEP);
+    }
   });
 });
 

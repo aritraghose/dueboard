@@ -51,6 +51,19 @@ export interface TurnContext {
 }
 
 export const RECENT_WINDOW = 40;
+/**
+ * The recent window starts on a thread position that only moves in steps of this many, so consecutive
+ * turns open with the same messages. Gemini's implicit cache matches the request from its first token,
+ * and its checkpoint for the last turn lies inside the history: a window that slid by one message each
+ * turn missed it on every turn's first step.
+ */
+export const RECENT_STEP = 20;
+/** Messages dropped at a time to fit the budget: a fixed count, so the cut doesn't move as the window grows. */
+export const TRIM_STEP = 10;
+
+/** The thread position the recent window starts after: between RECENT_WINDOW and RECENT_WINDOW + RECENT_STEP back. */
+export const recentWindowStart = (lastSeq: number) =>
+  Math.floor(Math.max(0, lastSeq - RECENT_WINDOW) / RECENT_STEP) * RECENT_STEP;
 
 export const formatNow = (now: Date, timeZone: string) =>
   new Intl.DateTimeFormat("en-US", {
@@ -91,7 +104,7 @@ export const buildTurnContext = ({
   let window = recent;
   let messages = toModelMessages(window, fileNote);
   while (window.length > MIN_RECENT_MESSAGES && messageTokens(messages) > room) {
-    window = window.slice(Math.min(Math.ceil(window.length * 0.1), window.length - MIN_RECENT_MESSAGES));
+    window = window.slice(Math.min(TRIM_STEP, window.length - MIN_RECENT_MESSAGES));
     messages = toModelMessages(window, fileNote);
   }
 
