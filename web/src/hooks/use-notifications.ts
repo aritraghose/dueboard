@@ -1,8 +1,9 @@
 import type { NotificationItem } from "@dueboard/api/rpc";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Reactivity from "effect/reactivity/Reactivity";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useContext, useEffect, useRef } from "react";
 import { ApiClient } from "../rpc-client.ts";
 import { useIdlePoll } from "./use-idle-poll.ts";
 import { useRun } from "./use-tasks.ts";
@@ -16,6 +17,7 @@ const POLL_MS = 90_000;
 
 const listAtom = ApiClient.query("ListNotifications", undefined, { reactivityKeys: LIST_KEYS });
 const unseenAtom = ApiClient.query("GetUnseenNotifications", undefined, { reactivityKeys: UNSEEN_KEYS });
+const suppressedTiboUnreadAtom = Atom.make<unknown>(null).pipe(Atom.keepAlive);
 
 export function useNotifications() {
   const run = useRun();
@@ -43,6 +45,25 @@ export function useUnseenNotifications(): number {
   const last = useRef(0);
   if (AsyncResult.isSuccess(result)) last.current = result.value.count;
   return last.current;
+}
+
+export function useTiboUnreadNotification(): boolean {
+  const result = useAtomValue(unseenAtom);
+  const suppressed = useAtomValue(suppressedTiboUnreadAtom);
+  const last = useRef(false);
+  if (result === suppressed) {
+    last.current = false;
+    return false;
+  }
+  if (AsyncResult.isSuccess(result) && !result.waiting) last.current = result.value.tiboUnread;
+  return last.current;
+}
+
+export function useSuppressTiboUnread(): () => void {
+  const registry = useContext(RegistryContext);
+  return useCallback(() => {
+    registry.set(suppressedTiboUnreadAtom, registry.get(unseenAtom));
+  }, [registry]);
 }
 
 export function useMarkNotificationsSeen() {

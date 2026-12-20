@@ -1,14 +1,17 @@
 import { ClientOnly, useRouterState } from "@tanstack/react-router";
 import { type LucideIcon, XIcon } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { TiboMark } from "@/components/tibo-mark";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { TiboContext, useTibo, useTiboThread } from "@/hooks/use-tibo";
-import { createTiboStore } from "@/lib/tibo-store";
+import { useSuppressTiboUnread } from "@/hooks/use-notifications";
+import { TiboContext, useTibo, useTiboUnread } from "@/hooks/use-tibo";
+import { createTiboStore, type TiboStore } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
+
+const AWAITING_REPLY_TIMEOUT_MS = 60_000;
 
 const TiboConnection = lazy(() =>
   import("@/components/tibo-connection").then((module) => ({ default: module.TiboConnection })),
@@ -19,21 +22,47 @@ const TiboThread = lazy(() => import("@/components/tibo-thread").then((module) =
 export function TiboProvider({ userId, children }: { userId: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [store] = useState(createTiboStore);
-  const onInbox = useRouterState({ select: (state) => state.location.pathname === "/inbox" });
-  const active = open || onInbox;
   const value = useMemo(() => ({ open, setOpen, store }), [open, store]);
   return (
     <TiboContext.Provider value={value}>
       {children}
-      {active && (
-        <ClientOnly>
-          <Suspense fallback={null}>
-            <TiboConnection userId={userId} store={store} />
-          </Suspense>
-        </ClientOnly>
-      )}
+      <TiboConnectionGate open={open} userId={userId} store={store} />
       <TiboSheet open={open} onOpenChange={setOpen} />
     </TiboContext.Provider>
+  );
+}
+
+function TiboConnectionGate({ open, userId, store }: { open: boolean; userId: string; store: TiboStore }) {
+  const onInbox = useRouterState({ select: (state) => state.location.pathname === "/inbox" });
+  const awaitingReply = useSyncExternalStore(
+    store.subscribe,
+    () => store.getState().awaitingReply,
+    () => false,
+  );
+  const suppressUnread = useSuppressTiboUnread();
+
+  useEffect(() => {
+    store.onRead(suppressUnread);
+    return () => store.onRead(undefined);
+  }, [store, suppressUnread]);
+
+  useEffect(() => {
+    if (open || onInbox) suppressUnread();
+  }, [open, onInbox, suppressUnread]);
+
+  useEffect(() => {
+    if (open || onInbox || !awaitingReply) return;
+    const timer = setTimeout(() => store.clearAwaitingReply(), AWAITING_REPLY_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [open, onInbox, awaitingReply, store]);
+
+  if (!open && !onInbox && !awaitingReply) return null;
+  return (
+    <ClientOnly>
+      <Suspense fallback={null}>
+        <TiboConnection userId={userId} store={store} />
+      </Suspense>
+    </ClientOnly>
   );
 }
 
@@ -45,7 +74,7 @@ function UnreadDot({ className }: { className?: string }) {
 
 export function TiboButton() {
   const { open, setOpen } = useTibo();
-  const { unread } = useTiboThread();
+  const unread = useTiboUnread();
   const [spins, setSpins] = useState(0);
   return (
     <Button
@@ -73,7 +102,7 @@ export function NavIcon({ to, icon: Icon }: { to: string; icon: LucideIcon }) {
 }
 
 function InboxIcon({ icon: Icon }: { icon: LucideIcon }) {
-  const { unread } = useTiboThread();
+  const unread = useTiboUnread();
   return (
     <span className="relative inline-flex shrink-0">
       <Icon />

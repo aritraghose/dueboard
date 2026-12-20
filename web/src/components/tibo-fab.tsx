@@ -2,7 +2,7 @@ import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { TiboMark } from "@/components/tibo-mark";
 import { UnreadDot } from "@/components/tibo-panel";
 import { useTopBarSlots } from "@/components/top-bar";
-import { useTibo, useTiboThread } from "@/hooks/use-tibo";
+import { useTibo, useTiboUnread } from "@/hooks/use-tibo";
 import { cn } from "@/lib/utils";
 
 const POSITION_KEY = "dueboard-tibo-fab";
@@ -22,7 +22,7 @@ function readPosition(): Position | null {
 
 export function TiboFab({ className }: { className?: string }) {
   const { setOpen } = useTibo();
-  const { unread } = useTiboThread();
+  const unread = useTiboUnread();
   const slots = useTopBarSlots();
   const [position, setPosition] = useState<Position | null>(null);
   const [spins, setSpins] = useState(0);

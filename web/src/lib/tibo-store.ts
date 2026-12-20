@@ -23,6 +23,7 @@ export interface TiboThreadState {
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
   readonly typing: boolean;
+  readonly awaitingReply: boolean;
   readonly limitReached: boolean;
   readonly errorBubble: EphemeralBubble | null;
   readonly notice: string | null;
@@ -41,6 +42,7 @@ const initial: TiboThreadState = {
   hasMore: false,
   loadingOlder: false,
   typing: false,
+  awaitingReply: false,
   limitReached: false,
   errorBubble: null,
   notice: null,
@@ -58,6 +60,7 @@ export function createTiboStore() {
   let viewers = 0;
   let onCharged: (() => void) | undefined;
   let onChanged: ((keys: readonly string[]) => void) | undefined;
+  let onRead: (() => void) | undefined;
 
   const set = (patch: Partial<TiboThreadState>) => {
     state = { ...state, ...patch };
@@ -88,6 +91,7 @@ export function createTiboStore() {
         if (viewers > 0 && frame.unread) markRead();
         return;
       case "read":
+        onRead?.();
         if (state.unread) set({ unread: false });
         return;
       case "older": {
@@ -152,7 +156,7 @@ export function createTiboStore() {
         return;
       }
       case "turnDone":
-        set({ typing: false });
+        set({ typing: false, awaitingReply: false });
         return;
       case "usage":
         onCharged?.();
@@ -162,17 +166,18 @@ export function createTiboStore() {
         });
         return;
       case "limitReached":
-        set({ limitReached: true, typing: false });
+        set({ limitReached: true, typing: false, awaitingReply: false });
         return;
       case "error":
         set(
           frame.bubble
             ? {
                 typing: false,
+                awaitingReply: false,
                 errorBubble: { id: crypto.randomUUID(), body: frame.bubble, createdAt: Date.now() },
                 ...(viewers === 0 ? { unread: true } : {}),
               }
-            : { notice: frame.message },
+            : { awaitingReply: false, notice: frame.message },
         );
         return;
     }
@@ -224,10 +229,14 @@ export function createTiboStore() {
             ...(attachments.length > 0 ? { attachments } : {}),
           },
         ],
+        awaitingReply: true,
         notice: null,
         errorBubble: null,
       });
       return true;
+    },
+    clearAwaitingReply() {
+      if (state.awaitingReply) set({ awaitingReply: false });
     },
     react(messageId: string, emoji: string | null) {
       socket?.send(JSON.stringify({ type: "react", messageId, emoji }));
@@ -247,12 +256,16 @@ export function createTiboStore() {
     onChanged(listener: ((keys: readonly string[]) => void) | undefined) {
       onChanged = listener;
     },
+    onRead(listener: (() => void) | undefined) {
+      onRead = listener;
+    },
     syncUsage(remaining: number, limit: number) {
       if (state.usage) return;
       set({ usage: { remaining, limit }, limitReached: remaining <= 0 });
     },
     view() {
       viewers += 1;
+      onRead?.();
       if (state.unread) {
         set({ unread: false });
         markRead();
