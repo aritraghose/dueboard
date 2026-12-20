@@ -46,6 +46,7 @@
     "test": "bun test src"
   },
   "dependencies": {
+    "@ai-sdk/google": "catalog:",
     "@ai-sdk/openai": "catalog:",
     "@ai-sdk/provider": "catalog:",
     "@alchemy.run/better-auth": "catalog:",

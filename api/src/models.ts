@@ -1,9 +1,11 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { createGoogle, type GoogleLanguageModelOptions } from "@ai-sdk/google";
 import { createOpenAI, type OpenAILanguageModelChatOptions, type OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
+import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
+import { createAI } from "agents/models/ai-sdk";
 import type { LanguageModelUsage } from "ai";
 import { type AiModel, type ModelPurpose, modelInfo } from "./domain/core/ai-models.ts";
-import { fixStream, prepareRequest, type Signatures } from "./gemini-compat.ts";
 
 export { type AiModel, BACKGROUND_MODEL, type ModelPurpose } from "./domain/core/ai-models.ts";
 
@@ -12,8 +14,20 @@ const BINDING_ORIGIN = "https://workers-binding.ai";
 // Whether PDFs go to the model as files; otherwise they go as their extracted text.
 export const readsPdfs = (model: AiModel) => modelInfo(model).pdfs;
 
-export function modelOptions(model: AiModel, purpose: ModelPurpose, { summary = false }: { summary?: boolean } = {}) {
+export function modelOptions(
+  model: AiModel,
+  purpose: ModelPurpose,
+  { summary = false }: { summary?: boolean } = {},
+): SharedV4ProviderOptions {
   const { api, effort } = modelInfo(model);
+  if (api.kind === "google") {
+    // Thought summaries come back as reasoning parts only when asked for (Tibo's "Thinking" step).
+    return {
+      google: {
+        thinkingConfig: { thinkingLevel: effort[purpose], includeThoughts: summary },
+      } satisfies GoogleLanguageModelOptions,
+    };
+  }
   if (api.kind !== "chat") {
     const openai: OpenAIResponsesProviderOptions = {
       forceReasoning: true,
@@ -73,6 +87,17 @@ export function languageModel(
   purpose: ModelPurpose = "reply",
 ) {
   const { api, requestModel } = modelInfo(model);
+  if (api.kind === "google") {
+    // Cloudflare's provider routes the native request through the binding to the gateway's
+    // `google-ai-studio` endpoint, dropping the placeholder key so the gateway adds our stored one.
+    // `cf-aig-no-wholesale` makes a missing key an error instead of Unified Billing.
+    const ai = createAI({ binding: env.AI, id: env.AI_GATEWAY_ID });
+    return ai(createGoogle({ apiKey: "gateway" })(requestModel), {
+      byokAlias: "default",
+      metadata: { userId, purpose },
+      headers: { "cf-aig-no-wholesale": "true" },
+    });
+  }
   if (api.kind === "catalog") {
     const run = env.AI.run.bind(env.AI) as unknown as AiRun;
     const meta = createOpenAI({
@@ -89,7 +114,6 @@ export function languageModel(
     return meta.responses(requestModel);
   }
   const binding = env.AI as unknown as { fetch: typeof fetch };
-  const signatures: Signatures = new Map();
   const provider = createOpenAI({
     baseURL: `${BINDING_ORIGIN}/ai-gateway/gateways/${encodeURIComponent(env.AI_GATEWAY_ID)}/${api.path}`,
     apiKey: "byok",
@@ -97,9 +121,7 @@ export function languageModel(
       const headers = new Headers(init?.headers);
       headers.delete("authorization");
       headers.set("cf-aig-metadata", JSON.stringify({ userId, purpose }));
-      if (!api.gemini) return binding.fetch(url, { ...init, headers });
-      const body = typeof init?.body === "string" ? prepareRequest(init.body, signatures) : init?.body;
-      return fixStream(await binding.fetch(url, { ...init, headers, body }), signatures);
+      return binding.fetch(url, { ...init, headers });
     }) as typeof fetch,
   });
   return api.kind === "responses" ? provider.responses(requestModel) : provider.chat(requestModel);

@@ -304,20 +304,33 @@ If it gets slow later, add a materialized per-user inbox.
   from the next message). The pick drives replies, check-ins and relay turns.
   Memory jobs, file notes and the Ask agent always use `BACKGROUND_MODEL`
   (Gemini 3.5 Flash-Lite). Pictures stay on Muse Image (§7.9).
+- **One registry entry per model** (2026-12-20): `AI_MODEL_INFO` in
+  `api/src/domain/core/ai-models.ts` holds each model's label, family,
+  gateway provider, request model, `api` (how it's reached), PDF support and
+  reasoning effort per purpose (`reply`, `memory`, `ask`). Adding a model is
+  one entry (plus a `FAMILY_MODELS` line if it starts a family);
+  `AI_MODELS`, `MODEL_FAMILY_INFO` and the rest are derived, so the website
+  needs no change.
 - `api/src/models.ts` (`languageModel`, `modelOptions`, `logModelUsage`,
-  `readsPdfs`; it replaced `muse.ts`) holds one route per model id, all
-  through the stage's AI Gateway:
+  `readsPdfs`; it replaced `muse.ts`) turns an entry into an AI SDK model,
+  always through the stage's AI Gateway:
   - **Gemini** (`google/gemini-4-hydrogen`, `google/gemini-3.5-flash-lite`),
-    BYOK Google AI Studio key: chat completions at the gateway's
-    provider-native `google-ai-studio/v1beta/openai` endpoint through the
-    binding (`env.AI.fetch("https://workers-binding.ai/ai-gateway/gateways/<id>/…")`).
-    The catalog route (`env.AI.run("google/…")`) found no credentials for the
-    stored key (7007) in dev. Google's OpenAI-compatible endpoint differs from
-    OpenAI's, so `gemini-compat.ts` (tested) numbers streamed tool calls that
-    arrive without `index`, reports tool steps as `tool_calls`, sends each
-    call's thought signature (`extra_content.google`) back on the next step
-    (or a skip marker), and re-sends PDF `file` parts as data-URL `image_url`
-    parts, which Gemini reads natively (the `file` part itself is refused).
+    BYOK Google AI Studio key (2026-12-20): Gemini's native API, the
+    Cloudflare-recommended way. `createAI({ binding: env.AI, id })` from
+    `agents/models/ai-sdk` wraps the `@ai-sdk/google` model, which sends
+    Google's own `generateContent` / `streamGenerateContent` request through
+    the binding to the gateway's `google-ai-studio` endpoint, after dropping
+    the placeholder `x-goog-api-key` so the gateway adds the stored key. Each
+    call sends `byokAlias: "default"`, `cf-aig-no-wholesale: true` (a missing
+    key fails instead of falling back to Unified Billing; both gateways also
+    have `byok_only` on) and `metadata: { userId, purpose }`. The gateway logs
+    show `byok: "default"`, `wholesale: false`. Thought signatures, tool calls
+    and PDFs are handled by `@ai-sdk/google` natively; the OpenAI-compatible
+    endpoint and its `gemini-compat.ts` fixes are gone. The catalog route
+    (`env.AI.run("google/…")`) found no credentials for the stored key (7007)
+    in dev, which is why it's not used. `@ai-sdk/google`, `@ai-sdk/openai`,
+    `@ai-sdk/provider` and `ai` must resolve one `@ai-sdk/provider` version
+    (4.0.43 today), or `createAI` rejects the Gemini model at type-check.
   - **Muse Spark 1.3** (`meta/muse-spark-1.3`), BYOK Meta key: the
     Responses format (`@ai-sdk/openai` `.responses()` + `env.AI.run` with
     `openaiEndpoint: "/v1/responses"` + the `cf-aig-no-wholesale` header).
@@ -334,10 +347,20 @@ If it gets slow later, add a materialized per-user inbox.
   - Verified in dev (2026-11-29) with `POST …/dev/model-probe?model=<id>[&tools][&once][&file=<attachment id>][&q=]`
     (any model id, open or not): Gemini 4 Hydrogen and 3.5 Flash-Lite with
     text, streaming and not, a two-step tool call, images and PDFs; Inkling
-    with text, tools and images; a real turn on the Gemini family.
+    with text, tools and images; a real turn on the Gemini family. Native
+    Gemini re-verified the same way on 2026-12-20, plus real turns with four
+    parallel tool calls and a thought summary in the Thinking step.
 - **Reasoning** (2026-11-05): every model call passes `modelOptions(model, purpose)`
-  (`models.ts`; the notes below were measured on Muse): `forceReasoning` (the AI SDK only sends `reasoning` for OpenAI
-  ids), `systemMessageMode: "system"`, and `REASONING_EFFORT` (`low` for
+  (`models.ts`), with the entry's `effort` for that purpose (`low` for all
+  three today). **Gemini** (2026-12-20) gets
+  `google.thinkingConfig: { thinkingLevel, includeThoughts }`, with
+  `includeThoughts` only for replies that show a Thinking step; its thought
+  summary becomes that step's detail (`thinkingDetail`), when Gemini writes
+  one (short thinking often comes back with only a signature). Usage maps
+  `cachedContentTokenCount` to `cached` and `thoughtsTokenCount` to
+  `reasoning`, and `output` includes the thinking. **The other models** use
+  the OpenAI options (the notes below were measured on Muse): `forceReasoning` (the AI SDK only sends `reasoning` for OpenAI
+  ids), `systemMessageMode: "system"`, and `reasoningEffort` (`low` for
   replies, memory jobs and Ask; the gateway accepts `none|low|medium|high|xhigh|max`,
   not `minimal`). Measured on one question: unset 18.8 s / 1,377 reasoning
   tokens, `medium` 13.2 s / 1,039, `low` 8.0 s / 457. The provider asks for
@@ -349,7 +372,10 @@ If it gets slow later, add a materialized per-user inbox.
   for replies). `POST …/dev/model-probe?model=` times one call. First
   reading (2026-11-05, dev): about 113 of ~12,000 input tokens cached, even on
   a turn's second step, whose prefix is identical. So the misses aren't only
-  our prompt order; the route or Meta's routing matters too.
+  our prompt order; the route or Meta's routing matters too. On Gemini
+  (2026-12-20, dev, both before and after the native switch): a turn's first
+  step is 0% cached even seconds after the last turn, its second step after a
+  tool call about 79% (9,122 of 11,598).
 - **Images** (2026-11-05): `muse-image-1.0` through the `custom-meta`
   custom provider (§7.9 Pictures), not the catalog.
 - **Built (step 17)**: `api/src/tibo/` (`TiboAgent.ts`, `thread.ts`, `context.ts`,

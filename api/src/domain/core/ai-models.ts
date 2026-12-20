@@ -21,15 +21,18 @@ export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 // ─── The catalog ────────────────────────────────────────────────────────────────────────────────
 // One entry per model: adding a model is one entry here (plus its family, if it starts one).
 // `api` says how `api/src/models.ts` reaches it, always through the stage's AI Gateway:
+// - "google": Gemini's native API through `createAI` (`agents/models/ai-sdk`) and `@ai-sdk/google`.
 // - "catalog": `env.AI.run(<model id>)` in the Responses format (Muse).
 // - "chat" / "responses": the gateway's provider-native OpenAI-format endpoint at `path`.
 
 export type ModelPurpose = "reply" | "memory" | "ask";
-export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
+// No `minimal`: the gateway refuses it on the OpenAI-format routes.
+export type ReasoningEffort = "low" | "medium" | "high";
 
 export type ModelApi =
+  | { readonly kind: "google" }
   | { readonly kind: "catalog" }
-  | { readonly kind: "chat" | "responses"; readonly path: string; readonly gemini?: true };
+  | { readonly kind: "chat" | "responses"; readonly path: string };
 
 export interface AiModelInfo {
   readonly label: string;
@@ -46,7 +49,6 @@ export interface AiModelInfo {
 }
 
 const LOW: Readonly<Record<ModelPurpose, ReasoningEffort>> = { reply: "low", memory: "low", ask: "low" };
-const GEMINI_OPENAI: ModelApi = { kind: "chat", path: "google-ai-studio/v1beta/openai", gemini: true };
 
 export const AI_MODEL_INFO = {
   "google/gemini-4-hydrogen": {
@@ -54,7 +56,7 @@ export const AI_MODEL_INFO = {
     family: "gemini",
     provider: "google-ai-studio",
     requestModel: "gemini-4-hydrogen",
-    api: GEMINI_OPENAI,
+    api: { kind: "google" },
     pdfs: true,
     effort: LOW,
   },
@@ -63,7 +65,7 @@ export const AI_MODEL_INFO = {
     family: "gemini",
     provider: "google-ai-studio",
     requestModel: "gemini-3.5-flash-lite",
-    api: GEMINI_OPENAI,
+    api: { kind: "google" },
     pdfs: true,
     effort: LOW,
   },

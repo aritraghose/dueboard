@@ -17,9 +17,10 @@
       "web"
     ],
     "catalog": {
-      "@ai-sdk/openai": "^4.0.104",
-      "@ai-sdk/provider": "^4.0.34",
-      "@ai-sdk/react": "^4.0.157",
+      "@ai-sdk/google": "^4.0.145",
+      "@ai-sdk/openai": "^4.0.140",
+      "@ai-sdk/provider": "^4.0.43",
+      "@ai-sdk/react": "^4.0.210",
       "@alchemy.run/better-auth": "^2.0.0-beta.87",
       "@alchemy.run/cloudflare": "^2.0.0-beta.87",
       "@alchemy.run/drizzle": "^2.0.0-beta.87",
@@ -40,7 +41,7 @@
       "@types/react-dom": "^19.3.0",
       "@vitejs/plugin-react": "^6.1.2",
       "agents": "^0.31.0",
-      "ai": "^7.0.153",
+      "ai": "^7.1.14",
       "alchemy": "^2.0.0-beta.87",
       "better-auth": "1.7.5",
       "class-variance-authority": "^0.7.1",
