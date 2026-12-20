@@ -120,6 +120,8 @@ export const UserSettings = pgTable(
     tiboHabitCheck: boolean("tibo_habit_check").notNull().default(true),
     tiboEveningTime: text("tibo_evening_time").$type<TiboEveningTime>().notNull().default(TIBO_EVENING_TIME_DEFAULT),
     tiboModelFamily: text("tibo_model_family").$type<ModelFamily>().notNull().default(DEFAULT_MODEL_FAMILY),
+    tiboUnread: boolean("tibo_unread").notNull().default(false),
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
