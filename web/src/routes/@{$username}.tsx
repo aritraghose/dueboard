@@ -4,10 +4,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ListChecksIcon, RepeatIcon, TargetIcon, TimerIcon, UserRoundXIcon } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { ConnectionActions } from "@/components/connection-actions";
-import { ContributionGraph } from "@/components/contribution-graph";
 import { DiaryView } from "@/components/diary-view";
 import { Page, PageEmpty } from "@/components/page";
 import { PersonAvatar } from "@/components/person-avatar";
@@ -24,6 +23,10 @@ import { lastCheckedUser, type OnboardedUser, rememberCheckedUser } from "@/lib/
 import { readSidebarOpen } from "@/lib/sidebar-state";
 import { cn } from "@/lib/utils";
 import { getSessionUser } from "../session.ts";
+
+const ContributionGraph = lazy(() =>
+  import("@/components/contribution-graph").then((module) => ({ default: module.ContributionGraph })),
+);
 
 const TABS = [
   { value: "overview", label: "Overview" },
@@ -195,12 +198,24 @@ function Overview({ profile }: { profile: Profile }) {
           </div>
         ))}
       </dl>
-      <ContributionGraph
-        username={profile.person.username}
-        color={profile.color}
-        selected={day ?? null}
-        onSelectDay={(date) => showDay(date === day ? undefined : date)}
-      />
+      <Suspense
+        fallback={
+          <section
+            aria-label="Activity graph"
+            className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-(--card-shadow) sm:p-5"
+          >
+            <Skeleton className="h-5 w-56" />
+            <Skeleton className="h-28 w-full" />
+          </section>
+        }
+      >
+        <ContributionGraph
+          username={profile.person.username}
+          color={profile.color}
+          selected={day ?? null}
+          onSelectDay={(date) => showDay(date === day ? undefined : date)}
+        />
+      </Suspense>
       <h2 className="mt-2 px-1 text-lg font-semibold">Diary</h2>
       <DiaryView
         username={profile.person.username}
