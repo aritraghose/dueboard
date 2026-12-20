@@ -710,9 +710,10 @@ export function SessionSync() {
   }, [session, waiting, reload]);
 
   useEffect(() => {
-    let last = 0;
+    let last = Date.now();
     const refresh = () => {
-      if (document.visibilityState !== "visible" || inFlight.current || Date.now() - last < 2000) return;
+      const minGap = latest.current ? 2000 : 60_000;
+      if (document.visibilityState !== "visible" || inFlight.current || Date.now() - last < minGap) return;
       last = Date.now();
       check();
     };
