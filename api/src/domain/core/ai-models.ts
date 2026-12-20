@@ -19,16 +19,100 @@ export const MODEL_FAMILY_AVAILABLE: Record<ModelFamily, boolean> = {
 export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 
 // ─── The catalog ────────────────────────────────────────────────────────────────────────────────
+// One entry per model: adding a model is one entry here (plus its family, if it starts one).
+// `api` says how `api/src/models.ts` reaches it, always through the stage's AI Gateway:
+// - "catalog": `env.AI.run(<model id>)` in the Responses format (Muse).
+// - "chat" / "responses": the gateway's provider-native OpenAI-format endpoint at `path`.
 
-export const AI_MODELS = [
-  "google/gemini-4-hydrogen",
-  "google/gemini-3.5-flash-lite",
-  "anthropic/claude-opus-5.5",
-  "openai/gpt-5.5",
-  "meta/muse-spark-1.3",
-  "@cf/thinkingmachines/inkling-2-small",
-] as const;
-export type AiModel = (typeof AI_MODELS)[number];
+export type ModelPurpose = "reply" | "memory" | "ask";
+export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
+
+export type ModelApi =
+  | { readonly kind: "catalog" }
+  | { readonly kind: "chat" | "responses"; readonly path: string; readonly gemini?: true };
+
+export interface AiModelInfo {
+  readonly label: string;
+  readonly family: ModelFamily;
+  /** The gateway provider the request goes to. */
+  readonly provider: "google-ai-studio" | "anthropic" | "openai" | "meta" | "workers-ai";
+  /** The vendor's own spelling of the model id, sent in the request. */
+  readonly requestModel: string;
+  readonly api: ModelApi;
+  /** Whether PDFs go to the model as files; otherwise they go as their extracted text. */
+  readonly pdfs: boolean;
+  /** Reasoning effort for each kind of call. */
+  readonly effort: Readonly<Record<ModelPurpose, ReasoningEffort>>;
+}
+
+const LOW: Readonly<Record<ModelPurpose, ReasoningEffort>> = { reply: "low", memory: "low", ask: "low" };
+const GEMINI_OPENAI: ModelApi = { kind: "chat", path: "google-ai-studio/v1beta/openai", gemini: true };
+
+export const AI_MODEL_INFO = {
+  "google/gemini-4-hydrogen": {
+    label: "Gemini 4 Hydrogen",
+    family: "gemini",
+    provider: "google-ai-studio",
+    requestModel: "gemini-4-hydrogen",
+    api: GEMINI_OPENAI,
+    pdfs: true,
+    effort: LOW,
+  },
+  "google/gemini-3.5-flash-lite": {
+    label: "Gemini 3.5 Flash-Lite",
+    family: "gemini",
+    provider: "google-ai-studio",
+    requestModel: "gemini-3.5-flash-lite",
+    api: GEMINI_OPENAI,
+    pdfs: true,
+    effort: LOW,
+  },
+  // Not tried yet (no credit): Anthropic's OpenAI-compatible chat endpoint, which takes no PDFs.
+  "anthropic/claude-opus-5.5": {
+    label: "Claude Opus 5.5",
+    family: "claude",
+    provider: "anthropic",
+    requestModel: "claude-opus-5-5",
+    api: { kind: "chat", path: "anthropic/v1" },
+    pdfs: false,
+    effort: LOW,
+  },
+  // Not tried yet (no credit): OpenAI's own Responses endpoint.
+  "openai/gpt-5.5": {
+    label: "GPT-5.5",
+    family: "gpt",
+    provider: "openai",
+    requestModel: "gpt-5.5",
+    api: { kind: "responses", path: "openai" },
+    pdfs: true,
+    effort: LOW,
+  },
+  "meta/muse-spark-1.3": {
+    label: "Muse Spark 1.3",
+    family: "muse",
+    provider: "meta",
+    requestModel: "meta/muse-spark-1.3",
+    api: { kind: "catalog" },
+    pdfs: true,
+    effort: LOW,
+  },
+  "@cf/thinkingmachines/inkling-2-small": {
+    label: "Inkling 2 Small",
+    family: "thinking-machines",
+    provider: "workers-ai",
+    requestModel: "@cf/thinkingmachines/inkling-2-small",
+    api: { kind: "chat", path: "workers-ai/v1" },
+    pdfs: false,
+    effort: LOW,
+  },
+} as const satisfies Record<string, AiModelInfo>;
+
+export type AiModel = keyof typeof AI_MODEL_INFO;
+export const AI_MODELS = Object.keys(AI_MODEL_INFO) as readonly AiModel[];
+
+export const modelInfo = (model: AiModel): AiModelInfo => AI_MODEL_INFO[model];
+
+// ─── Families ───────────────────────────────────────────────────────────────────────────────────
 
 export const MODEL_FAMILIES = ["gemini", "claude", "gpt", "muse", "thinking-machines"] as const;
 export type ModelFamily = (typeof MODEL_FAMILIES)[number];
@@ -39,17 +123,21 @@ export interface ModelFamilyInfo {
   readonly modelLabel: string;
 }
 
-export const MODEL_FAMILY_INFO: Record<ModelFamily, ModelFamilyInfo> = {
-  gemini: { label: "Gemini Model Family", model: "google/gemini-4-hydrogen", modelLabel: "Gemini 4 Hydrogen" },
-  claude: { label: "Claude Model Family", model: "anthropic/claude-opus-5.5", modelLabel: "Claude Opus 5.5" },
-  gpt: { label: "GPT Model Family", model: "openai/gpt-5.5", modelLabel: "GPT-5.5" },
-  muse: { label: "Muse Model Family", model: "meta/muse-spark-1.3", modelLabel: "Muse Spark 1.3" },
-  "thinking-machines": {
-    label: "Thinking Machines Models",
-    model: "@cf/thinkingmachines/inkling-2-small",
-    modelLabel: "Inkling 2 Small",
-  },
+// Each family's label and the one model Tibo uses for it.
+const FAMILY_MODELS: Record<ModelFamily, { readonly label: string; readonly model: AiModel }> = {
+  gemini: { label: "Gemini Model Family", model: "google/gemini-4-hydrogen" },
+  claude: { label: "Claude Model Family", model: "anthropic/claude-opus-5.5" },
+  gpt: { label: "GPT Model Family", model: "openai/gpt-5.5" },
+  muse: { label: "Muse Model Family", model: "meta/muse-spark-1.3" },
+  "thinking-machines": { label: "Thinking Machines Models", model: "@cf/thinkingmachines/inkling-2-small" },
 };
+
+export const MODEL_FAMILY_INFO = Object.fromEntries(
+  MODEL_FAMILIES.map((family) => {
+    const { label, model } = FAMILY_MODELS[family];
+    return [family, { label, model, modelLabel: AI_MODEL_INFO[model].label }];
+  }),
+) as Record<ModelFamily, ModelFamilyInfo>;
 
 export const isFamilyAvailable = (family: ModelFamily) => MODEL_FAMILY_AVAILABLE[family];
 
