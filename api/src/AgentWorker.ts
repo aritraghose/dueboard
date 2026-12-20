@@ -81,6 +81,7 @@ const AgentWorker = Cloudflare.Worker("AgentWorker", {
     CHAT_RATE_LIMIT: Cloudflare.RateLimit(LIMITS.chat.name, bindingProps(LIMITS.chat)),
     AskAgent: Cloudflare.DurableObject("AskAgent"),
     ASK_RATE_LIMIT: Cloudflare.RateLimit(LIMITS.ask.name, bindingProps(LIMITS.ask)),
+    JobScheduler: Cloudflare.DurableObject("JobScheduler"),
     TURNSTILE_SITE_KEY: turnstile(TURNSTILE_TEST_SITE_KEY, (widget) => widget.sitekey),
     TURNSTILE_SECRET: turnstile(Redacted.make(TURNSTILE_TEST_SECRET), (widget) => widget.secret),
     TURNSTILE_HOSTNAMES: Effect.flatMap(ALCHEMY_DEV, (isDev) => (isDev ? Effect.succeed("") : siteHostname)),
@@ -91,8 +92,8 @@ const AgentWorker = Cloudflare.Worker("AgentWorker", {
     JOBS_DLQ_NAME: Effect.map(JobsDLQ, (queue) => queue.queueName),
     TIBO_DEV: Effect.map(ALCHEMY_DEV, (dev) => (dev ? "true" : "false")),
   },
-  // Every 6 hours, two minutes before the ApiWorker sweep, so both share one Neon wake-up.
-  crons: ["15 */6 * * *"],
+  // Half-hourly tick checks JobScheduler DO (0 Neon off 6h boundaries); 00/06/12/18 UTC run maintenance.
+  crons: ["0,30 * * * *"],
 });
 
 export default AgentWorker;

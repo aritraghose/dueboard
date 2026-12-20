@@ -107,6 +107,7 @@ export interface DomainBinding {
   tiboEventsDone(ids: readonly string[]): Promise<{ ok: true }>;
   pendingWipes(): Promise<{ userIds: string[] }>;
   wipesDone(userIds: readonly string[]): Promise<{ ok: true }>;
+  maintenanceSweep(): Promise<{ sessionsCompleted: number; askPruned: number }>;
   askPrepare(username: string, visitorUserId: string | null): Promise<AskPrepared>;
   askRecord(username: string, visitorUserId: string | null, question: string, answer: string): Promise<{ ok: true }>;
 }

@@ -16,6 +16,7 @@ import { Database } from "./domain/core/database.ts";
 import { RateLimiter } from "./domain/core/rate-limiter.ts";
 import { AI_UNITS_PER_CHARGE_MAX, type AiUsage, AiUsageReason, Id, RelayStatus } from "./domain/model.ts";
 import * as RelayService from "./domain/relays/relays.ts";
+import * as SessionsService from "./domain/sessions/sessions.ts";
 import * as TiboService from "./domain/tibo/tibo.ts";
 import * as UsageService from "./domain/usage/usage.ts";
 import { AiQuota } from "./domain/usage/usage.ts";
@@ -302,6 +303,22 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             Effect.as({ ok: true as const }),
             Effect.orDie,
           ),
+        ),
+      maintenanceSweep: () =>
+        exec(
+          Effect.gen(function* () {
+            const sessionsCompleted = yield* SessionsService.sweepExpiredSessions().pipe(
+              Effect.tap((completed) =>
+                completed > 0 ? Effect.log(`Session sweep completed ${completed}`) : Effect.void,
+              ),
+              Effect.catchCause((cause) => Effect.logError("Session sweep failed", cause).pipe(Effect.as(0))),
+            );
+            const askPruned = yield* AskService.pruneAskQuestions().pipe(
+              Effect.tap((deleted) => (deleted > 0 ? Effect.log(`Ask prune deleted ${deleted}`) : Effect.void)),
+              Effect.catchCause((cause) => Effect.logError("Ask prune failed", cause).pipe(Effect.as(0))),
+            );
+            return { sessionsCompleted, askPruned };
+          }),
         ),
     };
   }).pipe(Effect.provide(Cloudflare.Workers.RateLimitBinding), Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),

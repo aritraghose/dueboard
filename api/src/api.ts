@@ -15,10 +15,8 @@ import { Auth } from "./auth.ts";
 import { Hyperdrive } from "./database.ts";
 import { DEV_PORTS } from "./dev-ports.ts";
 import { AuthAccounts } from "./domain/account/account.ts";
-import * as AskService from "./domain/ask/ask.ts";
 import { Database } from "./domain/core/database.ts";
 import { RateLimiter } from "./domain/core/rate-limiter.ts";
-import * as SessionsService from "./domain/sessions/sessions.ts";
 import { AiQuota } from "./domain/usage/usage.ts";
 import { apiHandlers } from "./handlers.ts";
 import { bindingProps, LIMITS } from "./limits.ts";
@@ -33,11 +31,6 @@ import {
   Viewer,
 } from "./rpc.ts";
 import { relations } from "./schema.ts";
-
-// Neon scales to zero after 5 idle minutes and bills CU-hours while awake, so a frequent cron
-// keeps it running nonstop. This sweep is a slow safety net; owners already settle their own
-// expired sessions on read.
-const SAFETY_NET_CRON = "17 */6 * * *";
 
 // Destructive RPCs always verify the session against the database instead of the 60s cookie cache.
 const LIVE_SESSION_RPCS = new Set(["DeleteAccount"]);
@@ -71,20 +64,6 @@ export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()
       Config.withDefault(AI_MONTHLY_MESSAGE_QUOTA_DEFAULT),
     );
     const aiQuota = Layer.succeed(AiQuota, { monthlyMessages });
-
-    yield* Cloudflare.Workers.cron(SAFETY_NET_CRON, () =>
-      SessionsService.sweepExpiredSessions().pipe(
-        Effect.tap((completed) => (completed > 0 ? Effect.log(`Session sweep completed ${completed}`) : Effect.void)),
-        Effect.catchCause((cause) => Effect.logError("Session sweep failed", cause)),
-        Effect.andThen(
-          AskService.pruneAskQuestions().pipe(
-            Effect.tap((deleted) => (deleted > 0 ? Effect.log(`Ask prune deleted ${deleted}`) : Effect.void)),
-            Effect.catchCause((cause) => Effect.logError("Ask prune failed", cause)),
-          ),
-        ),
-        Effect.provideService(Database, db),
-      ),
-    );
 
     const auth = yield* Auth;
     const pendingCookies = new Map<string, string[]>();
@@ -208,7 +187,6 @@ export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()
     return serve;
   }).pipe(
     Effect.provide(Auth.layer),
-    Effect.provide(Cloudflare.Workers.CronEventSourceLive),
     Effect.provide(Cloudflare.Workers.RateLimitBinding),
     Effect.provide(Cloudflare.Hyperdrive.ConnectBinding),
   ),
