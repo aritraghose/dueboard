@@ -1,60 +1,40 @@
-import { ClientOnly } from "@tanstack/react-router";
-import { useAgent } from "agents/react";
-import * as Reactivity from "effect/reactivity/Reactivity";
+import { ClientOnly, useRouterState } from "@tanstack/react-router";
 import { type LucideIcon, XIcon } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 import { TiboMark } from "@/components/tibo-mark";
-import { TiboThread } from "@/components/tibo-thread";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
-import { useAiUsage } from "@/hooks/use-ai-usage";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useRun } from "@/hooks/use-tasks";
 import { TiboContext, useTibo, useTiboThread } from "@/hooks/use-tibo";
-import { createTiboStore, type TiboStore } from "@/lib/tibo-store";
+import { createTiboStore } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
+
+const TiboConnection = lazy(() =>
+  import("@/components/tibo-connection").then((module) => ({ default: module.TiboConnection })),
+);
+
+const TiboThread = lazy(() => import("@/components/tibo-thread").then((module) => ({ default: module.TiboThread })));
 
 export function TiboProvider({ userId, children }: { userId: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [store] = useState(createTiboStore);
+  const onInbox = useRouterState({ select: (state) => state.location.pathname === "/inbox" });
+  const active = open || onInbox;
   const value = useMemo(() => ({ open, setOpen, store }), [open, store]);
   return (
     <TiboContext.Provider value={value}>
       {children}
-      <ClientOnly>
-        <TiboConnection userId={userId} store={store} />
-      </ClientOnly>
+      {active && (
+        <ClientOnly>
+          <Suspense fallback={null}>
+            <TiboConnection userId={userId} store={store} />
+          </Suspense>
+        </ClientOnly>
+      )}
       <TiboSheet open={open} onOpenChange={setOpen} />
     </TiboContext.Provider>
   );
-}
-
-function TiboConnection({ userId, store }: { userId: string; store: TiboStore }) {
-  const socket = useRef<{ send: (data: string) => void } | null>(null);
-  const agent = useAgent({
-    agent: "TiboAgent",
-    name: userId,
-    onOpen: () => store.attach(socket.current),
-    onClose: () => store.attach(null),
-    onMessage: (event: MessageEvent) => store.receiveRaw(event.data),
-  });
-  socket.current = agent;
-
-  const { usage, refresh } = useAiUsage();
-  useEffect(() => {
-    if (usage) store.syncUsage(usage.remaining, usage.limit);
-  }, [store, usage]);
-  useEffect(() => {
-    store.onCharged(refresh);
-    return () => store.onCharged(undefined);
-  }, [store, refresh]);
-  const run = useRun();
-  useEffect(() => {
-    store.onChanged((keys) => void run(Reactivity.invalidate([...keys])));
-    return () => store.onChanged(undefined);
-  }, [store, run]);
-  return null;
 }
 
 function UnreadDot({ className }: { className?: string }) {
@@ -126,19 +106,23 @@ function TiboSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
         {isMobile && (
           <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/30" />
         )}
-        <ClientOnly fallback={<PanelLoading />}>
-          <TiboThread
-            className="h-full min-h-0 flex-1 bg-popover"
-            onNavigate={() => onOpenChange(false)}
-            headerEnd={
-              <SheetClose asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="Close Tibo">
-                  <XIcon />
-                </Button>
-              </SheetClose>
-            }
-          />
-        </ClientOnly>
+        {open && (
+          <ClientOnly fallback={<PanelLoading />}>
+            <Suspense fallback={<PanelLoading />}>
+              <TiboThread
+                className="h-full min-h-0 flex-1 bg-popover"
+                onNavigate={() => onOpenChange(false)}
+                headerEnd={
+                  <SheetClose asChild>
+                    <Button variant="ghost" size="icon-sm" aria-label="Close Tibo">
+                      <XIcon />
+                    </Button>
+                  </SheetClose>
+                }
+              />
+            </Suspense>
+          </ClientOnly>
+        )}
       </SheetContent>
     </Sheet>
   );

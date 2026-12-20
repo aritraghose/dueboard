@@ -2,11 +2,21 @@ import { ClientOnly, createFileRoute } from "@tanstack/react-router";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import * as React from "react";
 import { NotificationsButton } from "@/components/notifications-button";
-import { TiboSide } from "@/components/tibo-side";
 import { TiboThread } from "@/components/tibo-thread";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
+
+const TiboSide = React.lazy(() => import("@/components/tibo-side").then((module) => ({ default: module.TiboSide })));
+
+function SideLoading() {
+  return (
+    <div className="flex flex-1 items-center justify-center">
+      <Spinner />
+    </div>
+  );
+}
 
 export const Route = createFileRoute("/_app/inbox")({
   head: () => ({ meta: [{ title: "Inbox · Dueboard" }] }),
@@ -89,7 +99,9 @@ function InboxSplit({ className }: { className: string }) {
             aria-label="What Tibo is doing"
             className="flex h-full w-[22rem] shrink-0 flex-col bg-card animate-in fade-in-0 slide-in-from-right-4 motion-reduce:animate-none lg:w-96"
           >
-            <TiboSide className="h-full" />
+            <React.Suspense fallback={<SideLoading />}>
+              <TiboSide className="h-full" />
+            </React.Suspense>
           </aside>
         </>
       )}
@@ -100,19 +112,23 @@ function InboxSplit({ className }: { className: string }) {
             <SheetDescription className="sr-only">
               Tibo's current activity, shared files, memories and activity log.
             </SheetDescription>
-            <TiboSide
-              className="h-full"
-              trailing={
-                <button
-                  type="button"
-                  onClick={() => setSheetOpen(false)}
-                  aria-label="Hide what Tibo is doing"
-                  className="grid size-8 shrink-0 place-items-center rounded-full border border-bubble-tibo-border bg-bubble-tibo text-foreground/80 shadow-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  <ChevronRightIcon className="size-[1.125rem]" />
-                </button>
-              }
-            />
+            {sheetOpen && (
+              <React.Suspense fallback={<SideLoading />}>
+                <TiboSide
+                  className="h-full"
+                  trailing={
+                    <button
+                      type="button"
+                      onClick={() => setSheetOpen(false)}
+                      aria-label="Hide what Tibo is doing"
+                      className="grid size-8 shrink-0 place-items-center rounded-full border border-bubble-tibo-border bg-bubble-tibo text-foreground/80 shadow-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      <ChevronRightIcon className="size-[1.125rem]" />
+                    </button>
+                  }
+                />
+              </React.Suspense>
+            )}
           </SheetContent>
         </Sheet>
       )}

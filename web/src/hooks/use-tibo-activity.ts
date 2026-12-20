@@ -62,8 +62,20 @@ export function useActivityLog() {
     }
   }, []);
 
+  const seenConnected = useRef(connected);
+  const wasOffline = useRef(false);
   useEffect(() => {
     void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (connected) {
+      if (seenConnected.current && wasOffline.current) void load();
+      seenConnected.current = true;
+      wasOffline.current = false;
+    } else if (seenConnected.current) {
+      wasOffline.current = true;
+    }
   }, [connected, load]);
 
   const threads = useMemo(() => {
@@ -102,14 +114,41 @@ export function useActivityLog() {
 }
 
 export function useSentFiles() {
-  const { messages, connected } = useTiboThread();
+  const { messages, connected, loaded } = useTiboThread();
   const [files, setFiles] = useState<readonly TiboSentFile[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+  const [reloadTick, setReloadTick] = useState(0);
   const sent = useMemo(
     () => messages.reduce((count, message) => count + (message.attachments?.length ?? 0), 0),
     [messages],
   );
+
+  const seenConnected = useRef(connected);
+  const wasOffline = useRef(false);
+  useEffect(() => {
+    if (connected) {
+      if (seenConnected.current && wasOffline.current) setReloadTick((n) => n + 1);
+      seenConnected.current = true;
+      wasOffline.current = false;
+    } else if (seenConnected.current) {
+      wasOffline.current = true;
+    }
+  }, [connected]);
+
+  const seenLoaded = useRef(loaded);
+  const prevSent = useRef(sent);
+  useEffect(() => {
+    if (!loaded) return;
+    if (!seenLoaded.current) {
+      seenLoaded.current = true;
+      prevSent.current = sent;
+      return;
+    }
+    if (sent !== prevSent.current) {
+      prevSent.current = sent;
+      setReloadTick((n) => n + 1);
+    }
+  }, [loaded, sent]);
 
   useEffect(() => {
     let cancelled = false;
@@ -128,11 +167,11 @@ export function useSentFiles() {
     return () => {
       cancelled = true;
     };
-  }, [connected, sent, attempt]);
+  }, [reloadTick]);
 
   const retry = useCallback(() => {
     setFailed(false);
-    setAttempt((n) => n + 1);
+    setReloadTick((n) => n + 1);
   }, []);
 
   return { files, failed, retry };
