@@ -39,14 +39,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { UpcomingSheet } from "@/components/upcoming-sheet";
 import { ViewControls } from "@/components/view-controls";
 import { useTimeZone } from "@/hooks/use-bootstrap";
-import {
-  dayAtom,
-  dayUnscheduledAtom,
-  notesCountAtom,
-  sessionsForDayAtom,
-  tasksForDayAtom,
-  usePrefetchNeighborDays,
-} from "@/hooks/use-day";
+import { dayUnscheduledAtom, notesCountAtom, sessionsForDayAtom, tasksForDayAtom } from "@/hooks/use-day";
 import { useGoalDialog } from "@/hooks/use-goal-dialog";
 import { type DayGoals, useDayGoals, useGoalActions } from "@/hooks/use-goals";
 import { useHabitDialog } from "@/hooks/use-habit-dialog";
@@ -110,6 +103,9 @@ function Now() {
   const today = useToday(timeZone);
   const date = searchDate ?? today;
   const [liveCollapsed, setLiveCollapsed] = useLiveCollapsed();
+  const [pane, setPane] = useState<"day" | "live">("day");
+  const desktop = useIsDesktop();
+  const liveVisible = desktop !== null && (desktop ? liveCollapsed === false : pane === "live");
   const dialog = useTaskDialog();
   const habitDialog = useHabitDialog();
   const goalDialog = useGoalDialog();
@@ -143,10 +139,11 @@ function Now() {
       )}
     >
       <Tabs
-        defaultValue="day"
+        value={pane}
+        onValueChange={(value) => setPane(value as "day" | "live")}
         className={cn(
           "isolate min-h-0 flex-1 gap-1.5 md:grid md:grid-rows-1 md:gap-1.5",
-          liveCollapsed ? "md:grid-cols-1" : "md:grid-cols-3",
+          liveCollapsed === true ? "md:grid-cols-1" : "md:grid-cols-3",
         )}
       >
         <TabsList className="w-full md:hidden">
@@ -154,7 +151,7 @@ function Now() {
           <TabsTrigger value="live">Live</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="day" forceMount className={cn(paneClass, !liveCollapsed && "md:col-span-2")}>
+        <TabsContent value="day" forceMount className={cn(paneClass, liveCollapsed !== true && "md:col-span-2")}>
           <CardGlow />
           <Card className={cardClass}>
             <CardHeader className="grid grid-cols-[1fr_auto_1fr] items-start border-b">
@@ -183,7 +180,7 @@ function Now() {
                   <CalendarRangeIcon />
                   <span className="max-sm:hidden">Upcoming</span>
                 </Button>
-                {liveCollapsed && (
+                {liveCollapsed === true && (
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -214,7 +211,6 @@ function Now() {
               )}
             </CardContent>
           </Card>
-          {date && <PrefetchNeighbors date={date} />}
           {today && (
             <UpcomingSheet
               open={upcomingOpen}
@@ -260,11 +256,11 @@ function Now() {
           forceMount
           className={cn(
             "relative flex min-h-0 flex-col data-[state=inactive]:hidden",
-            liveCollapsed ? "md:hidden" : "md:data-[state=inactive]:flex",
+            liveCollapsed === true ? "md:hidden" : "md:data-[state=inactive]:flex",
           )}
         >
           <CardGlow />
-          <LiveCard className={cardClass} onCollapse={() => setLiveCollapsed(true)} />
+          {liveVisible && <LiveCard className={cardClass} showTodayNotes onCollapse={() => setLiveCollapsed(true)} />}
         </TabsContent>
       </Tabs>
     </main>
@@ -705,16 +701,6 @@ function DaySummary({ items, empty }: { items: readonly SummaryItem[] | null; em
   );
 }
 
-function PrefetchNeighbors({ date }: { date: LocalDate }) {
-  const loaded = !AsyncResult.isInitial(useAtomValue(dayAtom(date)));
-  return loaded ? <Neighbors date={date} /> : null;
-}
-
-function Neighbors({ date }: { date: LocalDate }) {
-  usePrefetchNeighborDays(date);
-  return null;
-}
-
 function DayBodySkeleton() {
   return (
     <div className="flex-1">
@@ -890,11 +876,13 @@ function DayTabs({
 const LIVE_COLLAPSED_KEY = "dueboard-live-collapsed";
 
 function useLiveCollapsed() {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean | null>(null);
   useEffect(() => {
     try {
       setCollapsed(localStorage.getItem(LIVE_COLLAPSED_KEY) === "true");
-    } catch {}
+    } catch {
+      setCollapsed(false);
+    }
   }, []);
   const update = (next: boolean) => {
     setCollapsed(next);
@@ -903,4 +891,16 @@ function useLiveCollapsed() {
     } catch {}
   };
   return [collapsed, update] as const;
+}
+
+function useIsDesktop(): boolean | null {
+  const [desktop, setDesktop] = useState<boolean | null>(null);
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 768px)");
+    const sync = () => setDesktop(mql.matches);
+    sync();
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }, []);
+  return desktop;
 }

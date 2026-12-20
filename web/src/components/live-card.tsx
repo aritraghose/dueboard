@@ -34,11 +34,13 @@ const EVENT_TEXT = "text-[0.8125rem] leading-snug";
 
 export function LiveCard({
   days = 2,
+  showTodayNotes = false,
   onCollapse,
   headerEnd,
   className,
 }: {
   days?: number;
+  showTodayNotes?: boolean;
   onCollapse?: () => void;
   headerEnd?: ReactNode;
   className?: string;
@@ -83,7 +85,10 @@ export function LiveCard({
         ) : (
           <LiveFeed days={days} scope={tab} today={today} timeZone={timeZone} />
         )}
-        <CompactNoteComposer today={today} footer={today && <TodayNotes today={today} />} />
+        <CompactNoteComposer
+          today={today}
+          footer={showTodayNotes && today ? <TodayNotes today={today} /> : undefined}
+        />
       </CardContent>
     </Card>
   );
