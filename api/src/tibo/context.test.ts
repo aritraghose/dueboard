@@ -178,6 +178,48 @@ describe("buildTurnContext's budget", () => {
     expect(first.messages.at(-1)?.content).toContain("what's on today?");
     expect(second.messages.at(-1)?.content).toContain("0 open tasks");
   });
+
+  test("keeps recalled memories in turnSections instead of the system prompt so prefix caching holds", () => {
+    const story = { title: "The story so far", body: "October 2026: Started half-marathon training." };
+    const recent = [
+      message({ id: "u1", role: "user", body: "morning" }),
+      message({ id: "t1", role: "tibo", body: "Morning!" }),
+      message({ id: "u2", role: "user", body: "what should I cook?" }),
+    ];
+    const turnA = buildTurnContext({
+      persona: "persona",
+      profile,
+      now: new Date("2026-11-04T12:00:00Z"),
+      recent,
+      sections: [story],
+      turnSections: [
+        { title: "The user's day", body: "2 open tasks" },
+        { title: "What you remember about them", body: "- [m1] Allergic to peanuts. (fact, since Oct 2026)" },
+      ],
+    });
+    const turnB = buildTurnContext({
+      persona: "persona",
+      profile,
+      now: new Date("2026-11-04T12:03:00Z"),
+      recent,
+      sections: [story],
+      turnSections: [
+        { title: "The user's day", body: "2 open tasks" },
+        {
+          title: "What you remember about them",
+          body: "- [m1] Allergic to peanuts. (fact, since Oct 2026)\n- [m2] Loves spicy ramen. (preference, since Nov 2026)",
+        },
+      ],
+    });
+    expect(turnA.system).toBe(turnB.system);
+    expect(turnA.system).toContain("## The story so far");
+    expect(turnA.system).not.toContain("What you remember about them");
+    expect(turnA.system).not.toContain("Allergic to peanuts");
+    expect(turnA.messages.at(-1)?.content).toContain("## What you remember about them");
+    expect(turnA.messages.at(-1)?.content).toContain("Allergic to peanuts");
+    expect(turnB.messages.at(-1)?.content).toContain("Loves spicy ramen");
+    expect(turnA.messages.slice(0, -1)).toEqual(turnB.messages.slice(0, -1));
+  });
 });
 
 describe("recentWindowStart", () => {

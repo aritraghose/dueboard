@@ -21,16 +21,7 @@ import type { JobPayloads, ProactiveCheckInJobResult } from "../jobs/types.ts";
 import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
 import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
-import {
-  checkOutgoing,
-  classify,
-  type DecisionBlock,
-  type DecisionRunner,
-  decisionRunner,
-  ownNeedsCheck,
-  pdfBlock,
-  type SafetyAction,
-} from "../safety.ts";
+import { checkOutgoing, classify, type DecisionRunner, decisionRunner } from "../safety.ts";
 import { MAX_TOOL_STEPS, type PendingAction, PendingActions, receiptFor, TurnLedger } from "./actions.ts";
 import { type Activity, ActivityLog } from "./activity.ts";
 import { memoryRunDetail, thinkingDetail, toolLabel } from "./activity-rules.ts";
@@ -109,6 +100,8 @@ import {
   type TiboUpload,
 } from "./protocol.ts";
 import {
+  attachmentSafetyInput,
+  checkIncomingMessages,
   deleteMemories,
   forget,
   MemoryRefs,
@@ -1266,7 +1259,11 @@ export class TiboAgent extends Agent<AgentEnv> {
         );
       }
       const recent = this.recentWindow();
-      const latestUserMessage = recent.findLast((message) => message.role === "user");
+      const lastTiboIndex = recent.findLastIndex((message) => message.role === "tibo");
+      const latestUserMessage = recent
+        .slice(lastTiboIndex + 1)
+        .findLast((message) => message.role === "user" && !message.flagged);
+      const turnUserText = unansweredText(recent);
       const recall: RecallContext = {
         env: this.env,
         userId,
@@ -1279,7 +1276,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       const gathering = act.step("context", "Checking your day and what I remember");
       const [snapshot, memories, safety] = await Promise.all([
         this.snapshot(today, profile.timeZone),
-        recallMemories(recall, unansweredText(recent)),
+        recallMemories(recall, turnUserText),
         this.checkIncoming(recent),
       ]);
       gathering.end(
@@ -1325,7 +1322,13 @@ export class TiboAgent extends Agent<AgentEnv> {
         memory: {
           search: (input) => searchConversation(recall, refs, input),
           remember: async (input) =>
-            (await remember(recall, refs, { ...input, sourceMessageId: latestUserMessage?.id ?? null })).answer,
+            (
+              await remember(recall, refs, {
+                ...input,
+                sourceMessageId: latestUserMessage?.id ?? null,
+                turn: { userText: turnUserText, readUntrusted: ledger.readUntrusted },
+              })
+            ).answer,
           forget: async (input) => (await forget(recall, refs, input)).answer,
         },
         reminders: this.reminderTools(profile.timeZone, today),
@@ -1568,59 +1571,29 @@ export class TiboAgent extends Agent<AgentEnv> {
 
   /**
    * Checks what the user just sent before Tibo acts on it: their own text when it's long or carries
-   * files (likely pasted), and every text, document or PDF file, read whole. A flagged message is
-   * returned to be withheld; a file whose check couldn't run is kept out of this turn instead.
+   * files (likely pasted), and every image, PDF, text or document file. A flagged message is withheld
+   * and every attachment on it skips noting; a file whose check couldn't run is kept out of this turn.
    */
   private async checkIncoming(
     recent: readonly TiboMessage[],
   ): Promise<{ flagged: string[]; unchecked: ReadonlySet<string> }> {
     const lastTibo = recent.findLastIndex((message) => message.role === "tibo");
     const pending = recent.slice(lastTibo + 1).filter((message) => message.role === "user" && !message.flagged);
-    const run = this.safetyRunner();
-    const checks: Promise<{ messageId: string; fileId?: string; action: SafetyAction }>[] = [];
-    for (const message of pending) {
-      const files = message.attachments ?? [];
-      if (message.body.trim() && ownNeedsCheck(message.body, files.length)) {
-        checks.push(
-          classify(run, message.body, "own", { context: { userId: this.name, messageId: message.id } }).then(
-            ({ action }) => ({ messageId: message.id, action }),
-          ),
-        );
-      }
-      for (const file of files) {
-        checks.push(
-          this.fileInput(file).then(async (input) => {
-            if (!input) return { messageId: message.id, fileId: file.id, action: "allow" as const };
-            const { action } = await classify(run, input, "file", {
-              context: { userId: this.name, file: file.name },
-            });
-            return { messageId: message.id, fileId: file.id, action };
-          }),
-        );
-      }
-    }
-    const results = await Promise.all(checks);
-    const flagged = new Set<string>();
-    const unchecked = new Set<string>();
-    for (const { messageId, fileId, action } of results) {
-      if (action === "block") flagged.add(messageId);
-      if (fileId && action !== "allow") {
-        unchecked.add(fileId);
-        this.files.skipNote(fileId);
-      }
-    }
-    return { flagged: [...flagged], unchecked };
+    return checkIncomingMessages({
+      pending,
+      run: this.safetyRunner(),
+      userId: this.name,
+      fileInput: (file) => this.fileInput(file),
+      skipNote: (fileId) => this.files.skipNote(fileId),
+    });
   }
 
-  /** What the safety check reads of a file: a PDF whole, other files as their text, images not at all. */
-  private async fileInput(file: TiboAttachment): Promise<string | readonly DecisionBlock[] | null> {
-    if (file.kind === "pdf" && file.size <= TURN_FILE_MAX_BYTES) {
-      const bytes = await this.files.bytes(file.id);
-      if (bytes) return [pdfBlock(bytes)];
-    }
-    if (file.kind === "image") return null;
-    const text = this.files.get(file.id)?.text ?? null;
-    return text ? text : null;
+  /** What the safety check reads of a file: a PDF or supported image whole, other files as their text. */
+  private async fileInput(file: TiboAttachment) {
+    return attachmentSafetyInput(file, {
+      bytes: (id) => this.files.bytes(id),
+      text: (id) => this.files.get(id)?.text ?? null,
+    });
   }
 
   private async newFiles(
@@ -2191,7 +2164,7 @@ function unansweredText(recent: readonly TiboMessage[]): string {
   const lastTibo = recent.findLastIndex((message) => message.role === "tibo");
   return recent
     .slice(lastTibo + 1)
-    .filter((message) => message.role === "user")
+    .filter((message) => message.role === "user" && !message.flagged)
     .map((message) => message.body)
     .join("\n")
     .slice(-1000);

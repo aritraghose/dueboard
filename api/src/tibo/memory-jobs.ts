@@ -3,6 +3,7 @@
 import { type FilePart, generateText, type TextPart } from "ai";
 import { z } from "zod";
 import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
+import { classifyNoteFallback, decisionRunner } from "../safety.ts";
 import { FILE_TEXT_MAX_LENGTH, type FileLine, TURN_FILE_MAX_BYTES } from "./attachment-rules.ts";
 import { type AttachmentStore, fileContent } from "./attachments.ts";
 import { dayIn, startOfDayIn, timeIn } from "./dates.ts";
@@ -207,11 +208,16 @@ export class MemoryJobs {
   }
 
   private async noteFiles() {
-    const { files, thread, firstName } = this.ctx;
+    const { files, thread, firstName, env, userId } = this.ctx;
+    const runSafety = decisionRunner(env, { userId });
     for (const stored of files.pendingNotes(NOTES_PER_RUN)) {
-      this.ctx.progress?.(`Looking at ${stored.attachment.name}`);
       const message = thread.get(stored.messageId);
-      const said = message && !message.flagged ? message.body.trim() : "";
+      if (!message || message.flagged) {
+        files.skipNote(stored.attachment.id);
+        continue;
+      }
+      this.ctx.progress?.(`Looking at ${stored.attachment.name}`);
+      const said = message.body.trim();
       const intro: TextPart = {
         type: "text",
         text: `What ${firstName} wrote with it (their own words): ${said ? JSON.stringify(said.slice(0, 1000)) : "(nothing)"}\nThe file:`,
@@ -242,14 +248,28 @@ export class MemoryJobs {
       }
       if (text === null) return;
       const parsed = Note.safeParse(parseModelJson(text));
-      files.saveNote(
-        stored.attachment.id,
-        parsed.success ? { note: parsed.data.note.trim(), memorable: parsed.data.memorable } : null,
-      );
-      if (parsed.success) this.filesNoted += 1;
-      this.ctx.log(
-        `file note (${parsed.success && parsed.data.memorable ? "memorable" : "not memorable"}): ${stored.attachment.name}`,
-      );
+      if (!parsed.success) {
+        files.saveNote(stored.attachment.id, null);
+        this.ctx.log(`file note (unparsed): ${stored.attachment.name}`);
+        continue;
+      }
+      const note = parsed.data.note.trim();
+      let memorable = parsed.data.memorable;
+      // Note-then-classify safety fallback for images (covers gateway rejection or unsupported formats).
+      if (stored.attachment.kind === "image") {
+        const checked = await classifyNoteFallback(runSafety, note, memorable, {
+          context: { userId, file: stored.attachment.name },
+        });
+        if (checked.action === "block") {
+          files.skipNote(stored.attachment.id);
+          this.ctx.log(`file note (blocked by fallback): ${stored.attachment.name}`);
+          continue;
+        }
+        memorable = checked.memorable;
+      }
+      files.saveNote(stored.attachment.id, { note, memorable });
+      this.filesNoted += 1;
+      this.ctx.log(`file note (${memorable ? "memorable" : "not memorable"}): ${stored.attachment.name}`);
     }
   }
 

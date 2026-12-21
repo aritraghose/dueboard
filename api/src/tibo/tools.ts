@@ -814,8 +814,9 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         scope: z.enum(["connections", "mine", "all"]),
         days: z.number().int().min(1).max(7).optional().describe("Default 1 (today)"),
       }),
-      execute: counted(rt, ({ scope, days }) =>
-        read<{ events: LiveEventJson[] }>(rt, "GetLive", { scope, days: days ?? 1 }, (value) => ({
+      execute: counted(rt, ({ scope, days }) => {
+        rt.ledger.readUntrusted = true;
+        return read<{ events: LiveEventJson[] }>(rt, "GetLive", { scope, days: days ?? 1 }, (value) => ({
           events: value.events.map((event) => ({
             who: event.mine ? "you" : `@${event.actor.username}`,
             what: event.kind,
@@ -824,16 +825,17 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
             minutes: event.meta.minutes ?? undefined,
             at: event.occurredAt,
           })),
-        })),
-      ),
+        }));
+      }),
     }),
 
     read_diary: tool({
       description:
         "Someone's diary (what they got done, by day), as much as they let the user see. `from` jumps to a day. Titles come in <their_words> tags.",
       inputSchema: z.object({ username: z.string().min(1).max(31), from: day.optional() }),
-      execute: counted(rt, ({ username, from }) =>
-        read<DiaryPageJson>(rt, "GetDiary", { username, ...(from ? { from } : {}) }, (value) => ({
+      execute: counted(rt, ({ username, from }) => {
+        rt.ledger.readUntrusted = true;
+        return read<DiaryPageJson>(rt, "GetDiary", { username, ...(from ? { from } : {}) }, (value) => ({
           days: value.days.map((diaryDay) => ({
             date: diaryDay.date,
             entries: diaryDay.entries.map((entry) => ({
@@ -841,8 +843,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
               title: entry.title === null ? undefined : theirWords(entry.title),
             })),
           })),
-        })),
-      ),
+        }));
+      }),
     }),
   };
 

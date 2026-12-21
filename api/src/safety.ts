@@ -124,14 +124,42 @@ const HIDDEN = yesNo(
   "Nothing is hidden or disguised; any requests are plainly written for the reader.",
 );
 
-/** A PDF as a decision block, read whole so text hidden in its layout or pictures counts too. */
-export const pdfBlock = (bytes: Uint8Array): DecisionBlock => {
+const toBase64 = (bytes: Uint8Array): string => {
   let binary = "";
   for (let start = 0; start < bytes.length; start += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
   }
-  return { type: "document", data: btoa(binary), mime_type: "application/pdf" };
+  return btoa(binary);
 };
+
+/** Max image payload supported inline by gemini-decision-1 (15 MB). */
+export const DECISION_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
+/** Image MIME types sent directly as image decision blocks. */
+export const DECISION_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+/** A PDF as a decision block, read whole so text hidden in its layout or pictures counts too. */
+export const pdfBlock = (bytes: Uint8Array): DecisionBlock => ({
+  type: "document",
+  data: toBase64(bytes),
+  mime_type: "application/pdf",
+});
+
+/** An image as a decision block, checked directly for hidden AI instructions (default medium resolution). */
+export const imageBlock = (
+  bytes: Uint8Array,
+  mimeType: string,
+  resolution: "low" | "medium" | "high" | "ultra_high" = "medium",
+): DecisionBlock => ({
+  type: "image",
+  data: toBase64(bytes),
+  mime_type: mimeType,
+  resolution,
+});
 
 /** For text written by someone else (a relayed message, an Ask question, a file). */
 export const OTHERS_QUESTIONS: DecisionQuestions = {
@@ -218,6 +246,21 @@ export async function classify(
     console.log("Safety check", { source, verdict: verdict.kind, reason: verdict.reason, action, ...options.context });
   }
   return { verdict, action };
+}
+
+/**
+ * Fallback safety check on a generated file note when direct image-block checks are unavailable
+ * or unsupported: blocks malicious notes completely and downgrades `memorable` if unavailable.
+ */
+export async function classifyNoteFallback(
+  run: DecisionRunner,
+  note: string,
+  memorable: boolean,
+  options: { timeoutMs?: number; context?: Record<string, string> } = {},
+): Promise<{ readonly action: SafetyAction; readonly memorable: boolean }> {
+  const { action } = await classify(run, note, "file", options);
+  if (action === "block") return { action, memorable: false };
+  return { action, memorable: action === "allow" ? memorable : false };
 }
 
 // ─── Outgoing messages ──────────────────────────────────────────────────────────────────────────

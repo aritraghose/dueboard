@@ -42,6 +42,8 @@ export class TurnLedger {
   readonly images: TiboAttachment[] = [];
   mutations = 0;
   toolCalls = 0;
+  /** True once read_live or read_diary ran in this turn, gating remember() unless user explicitly asked. */
+  readUntrusted = false;
 
   record(receipt: TiboReceipt, keys: readonly string[]) {
     this.mutations += 1;
