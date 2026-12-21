@@ -19,6 +19,7 @@
     "catalog": {
       "@ai-sdk/anthropic": "^4.0.125",
       "@ai-sdk/google": "^4.0.145",
+      "@ai-sdk/meta": "^3.0.7",
       "@ai-sdk/openai": "^4.0.140",
       "@ai-sdk/provider": "^4.0.43",
       "@ai-sdk/react": "^4.0.210",

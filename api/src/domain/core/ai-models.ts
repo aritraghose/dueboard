@@ -22,23 +22,23 @@ export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 // One entry per model: adding a model is one entry here (plus its family, if it starts one).
 // `api` says how `api/src/models.ts` reaches it, always through the stage's AI Gateway:
 // - "google": Gemini's native API through `createAI` (`agents/models/ai-sdk`) and `@ai-sdk/google`.
-// - "catalog": the model id (`requestModel`) through `createAI`, which runs it on `env.AI.run`:
-//   an AI Gateway catalog id (`<author>/<model>`, the gateway's spelling) or a Workers AI id (`@cf/…`).
-//   It answers in the chat-completions format, which takes images but no PDFs.
 // - "anthropic": Anthropic's own Messages API through `createAI` and `@ai-sdk/anthropic`.
 // - "openai": OpenAI's own Responses API through `createAI` and `@ai-sdk/openai`.
+// - "meta": Meta's Responses API through `@ai-sdk/meta`, sent to the gateway catalog's
+//   `meta/<model>` on `env.AI.run`; the gateway has no Meta route for `createAI` yet.
+// - "workers-ai": the `@cf/…` id through `createAI`, in the chat-completions format (no PDFs).
 
 export type ModelPurpose = "reply" | "memory" | "ask";
 export type ReasoningEffort = "low" | "medium" | "high";
 
-export type ModelApi = { readonly kind: "google" | "anthropic" | "openai" | "catalog" };
+export type ModelApi = { readonly kind: "google" | "anthropic" | "openai" | "meta" | "workers-ai" };
 
 export interface AiModelInfo {
   readonly label: string;
   readonly family: ModelFamily;
   /** The gateway provider the request goes to. */
   readonly provider: "google-ai-studio" | "anthropic" | "openai" | "meta" | "workers-ai";
-  /** The model id sent: the vendor's spelling for a provider's own model, the catalog's for "catalog". */
+  /** The model id sent: the vendor's spelling for a provider's own model, the Workers AI id otherwise. */
   readonly requestModel: string;
   readonly api: ModelApi;
   /** Whether PDFs go to the model as files; otherwise they go as their extracted text. */
@@ -92,9 +92,9 @@ export const AI_MODEL_INFO = {
     label: "Muse Spark 1.3",
     family: "muse",
     provider: "meta",
-    requestModel: "meta/muse-spark-1.3",
-    api: { kind: "catalog" },
-    pdfs: false,
+    requestModel: "muse-spark-1.3",
+    api: { kind: "meta" },
+    pdfs: true,
     effort: LOW,
   },
   "@cf/thinkingmachines/inkling-2-small": {
@@ -102,7 +102,7 @@ export const AI_MODEL_INFO = {
     family: "thinking-machines",
     provider: "workers-ai",
     requestModel: "@cf/thinkingmachines/inkling-2-small",
-    api: { kind: "catalog" },
+    api: { kind: "workers-ai" },
     pdfs: false,
     effort: LOW,
   },

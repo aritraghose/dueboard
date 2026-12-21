@@ -2,6 +2,7 @@
 
 import { type AnthropicLanguageModelOptions, createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogle, type GoogleLanguageModelOptions } from "@ai-sdk/google";
+import { createMeta, type MetaLanguageModelResponsesOptions } from "@ai-sdk/meta";
 import { createOpenAI, type OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
 import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 import { type CloudflareLanguageModelId, createAI } from "agents/models/ai-sdk";
@@ -33,6 +34,14 @@ export function modelOptions(
         thinking: { type: "adaptive", display: summary ? "summarized" : "omitted" },
         effort: effort[purpose],
       } satisfies AnthropicLanguageModelOptions,
+    };
+  }
+  if (api.kind === "meta") {
+    return {
+      meta: {
+        reasoningEffort: effort[purpose],
+        reasoningSummary: summary ? "auto" : null,
+      } satisfies MetaLanguageModelResponsesOptions,
     };
   }
   if (api.kind === "openai") {
@@ -75,7 +84,7 @@ export function languageModel(
   userId: string,
   purpose: ModelPurpose = "reply",
 ) {
-  const { api, provider, requestModel, effort } = modelInfo(model);
+  const { api, requestModel, effort } = modelInfo(model);
   if (api.kind === "google") {
     // Cloudflare's provider routes the native request through the binding to the gateway's
     // `google-ai-studio` endpoint, dropping the placeholder key so the gateway adds our stored one.
@@ -106,15 +115,52 @@ export function languageModel(
       headers: { "cf-aig-no-wholesale": "true" },
     });
   }
-  // Everything else is a model id that `createAI` sends to `env.AI.run`: an AI Gateway catalog id
-  // (`<author>/<model>`) or a Workers AI id (`@cf/…`). Both answer in the chat-completions format,
-  // which carries images but no PDFs, and read reasoning effort from `reasoningEffort`, not from
-  // `providerOptions.openai`.
+  if (api.kind === "meta") {
+    return createMeta({ apiKey: "gateway", fetch: metaThroughRun(env, { userId, purpose }) })(requestModel);
+  }
+  // A Workers AI id (`@cf/…`), Cloudflare's recommended form for its own models: `createAI` runs it on
+  // `env.AI.run` in the chat-completions format, which carries images but no PDFs, with the effort
+  // from `reasoningEffort`. Workers AI bills Cloudflare's own account, so there is no key to choose.
   const ai = createAI({ binding: env.AI, id: env.AI_GATEWAY_ID });
-  const id = requestModel as CloudflareLanguageModelId;
-  const options = { metadata: { userId, purpose }, reasoningEffort: effort[purpose] };
-  if (provider === "workers-ai") return ai(id, options);
-  // A catalog model bills through our stored key; `cf-aig-no-wholesale` makes a missing key an
-  // error instead of Unified Billing.
-  return ai(id, { ...options, byokAlias: "default", headers: { "cf-aig-no-wholesale": "true" } });
+  return ai(requestModel as CloudflareLanguageModelId, {
+    metadata: { userId, purpose },
+    reasoningEffort: effort[purpose],
+  });
+}
+
+type AiRun = (
+  model: string,
+  inputs: unknown,
+  options: {
+    gateway: { id: string; metadata?: Record<string, string> };
+    extraHeaders?: Record<string, string>;
+    openaiEndpoint: "/v1/responses";
+    returnRawResponse: true;
+    signal?: AbortSignal | null;
+  },
+) => Promise<Response>;
+
+// Meta's provider builds Muse's Responses request, but AI Gateway has no provider-native route for
+// Meta yet, so `createAI` cannot carry it. This `fetch` sends that request to the gateway catalog's
+// `meta/<model>` on `env.AI.run` instead, in the Responses format, and hands back the raw answer for
+// Meta's own parser. `cf-aig-no-wholesale` makes a missing key an error instead of Unified Billing.
+// Once the gateway has a Meta route, drop this and use
+// `createAI(...)(createMeta({ apiKey: "gateway" })(requestModel), { byokAlias: "default", … })`.
+function metaThroughRun(env: { AI: Ai; AI_GATEWAY_ID: string }, metadata: Record<string, string>): typeof fetch {
+  const run = env.AI.run.bind(env.AI) as unknown as AiRun;
+  return (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { model: string };
+    const model = `meta/${body.model}`;
+    return run(
+      model,
+      { ...body, model },
+      {
+        gateway: { id: env.AI_GATEWAY_ID, metadata },
+        extraHeaders: { "cf-aig-no-wholesale": "true" },
+        openaiEndpoint: "/v1/responses",
+        returnRawResponse: true,
+        signal: init?.signal,
+      },
+    );
+  }) as typeof fetch;
 }
