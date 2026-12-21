@@ -9,9 +9,15 @@ import { logModelUsage } from "./models.ts";
 
 // ─── The call ───────────────────────────────────────────────────────────────────────────────────
 
-/** One part of what's checked: text, or a PDF sent whole (base64). */
+/** One part of what's checked: text, an image, or a PDF sent whole (base64). */
 export type DecisionBlock =
   | { readonly type: "text"; readonly text: string }
+  | {
+      readonly type: "image";
+      readonly data: string;
+      readonly mime_type: string;
+      readonly resolution?: "low" | "medium" | "high" | "ultra_high";
+    }
   | { readonly type: "document"; readonly data: string; readonly mime_type: "application/pdf" };
 
 export interface DecisionQuestion {

@@ -4,6 +4,7 @@ import { getAgentByName, routeAgentRequest } from "agents";
 import type { AgentEnv } from "./AgentWorker.ts";
 import { AskAgentBase } from "./ask/AskAgent.ts";
 import { askEnv } from "./ask-env.ts";
+import { runDecisionImageProbe, runEmbedProbe } from "./dev-probes.ts";
 import { dispatchJobBatch, handleDlqBatch } from "./jobs/dispatch.ts";
 import { createDefaultJobRegistry } from "./jobs/handlers.ts";
 import { JOB_SCHEDULER_NAME, JobScheduler } from "./jobs/JobScheduler.ts";
@@ -97,6 +98,12 @@ async function handleDevRoute(request: Request, env: AgentEnv): Promise<Response
       enqueueBatch: (jobs) => enqueueBatch(env.JOBS_QUEUE, jobs),
     });
     return Response.json(result);
+  }
+  if (url.pathname === "/dev/embed-probe" && request.method === "POST") {
+    return runEmbedProbe(env);
+  }
+  if (url.pathname === "/dev/decision-image-probe" && request.method === "POST") {
+    return runDecisionImageProbe(env);
   }
   return null;
 }
