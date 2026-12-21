@@ -107,7 +107,7 @@ describe("job payload validation", () => {
       createJobEnvelope({
         type: "memory.migrate",
         userId: "u7",
-        payload: { targetModel: "qwen3-v2" },
+        payload: { targetModel: "gemini-embedding-2" },
         idempotencyKey: "mig:u7:1",
         enqueuedAt: 1000,
       }),
@@ -454,7 +454,7 @@ describe("idempotent re-delivery, fairness, caps, and Neon guard", () => {
       createJobEnvelope({
         type: "memory.migrate",
         userId: "u1",
-        payload: { targetModel: "qwen3-v2" },
+        payload: { targetModel: "gemini-embedding-2" },
         idempotencyKey: "mig:u1:1",
         enqueuedAt: 1000,
       }),
@@ -476,7 +476,7 @@ describe("idempotent re-delivery, fairness, caps, and Neon guard", () => {
     expect(msg.acked).toBe(true);
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]?.delaySeconds).toBe(10);
-    expect(enqueued[0]?.job.payload).toEqual({ targetModel: "qwen3-v2", cursor: "page-2" });
+    expect(enqueued[0]?.job.payload).toEqual({ targetModel: "gemini-embedding-2", cursor: "page-2" });
   });
 
   test("emits bg.sweep structured JSON line", () => {

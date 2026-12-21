@@ -384,14 +384,20 @@ export class MemoryStore {
   }
 
   stats() {
-    const count = (query: string) => this.sql.exec<{ n: number }>(query).one().n;
+    const count = (query: string, ...params: unknown[]) => this.sql.exec<{ n: number }>(query, ...params).one().n;
     return {
       memories: count(`SELECT count(*) AS n FROM memories WHERE superseded_by IS NULL`),
       superseded: count(`SELECT count(*) AS n FROM memories WHERE superseded_by IS NOT NULL`),
       chunks: count(`SELECT count(*) AS n FROM message_chunks`),
       unembedded:
-        count(`SELECT count(*) AS n FROM memories WHERE superseded_by IS NULL AND embedding_model IS NULL`) +
-        count(`SELECT count(*) AS n FROM message_chunks WHERE embedding_model IS NULL`),
+        count(
+          `SELECT count(*) AS n FROM memories WHERE superseded_by IS NULL AND (embedding_model IS NULL OR embedding_model != ?)`,
+          EMBEDDING_MODEL,
+        ) +
+        count(
+          `SELECT count(*) AS n FROM message_chunks WHERE embedding_model IS NULL OR embedding_model != ?`,
+          EMBEDDING_MODEL,
+        ),
       summaries: Object.fromEntries(
         this.sql
           .exec<{ level: string; n: number }>(`SELECT level, count(*) AS n FROM summaries GROUP BY level`)

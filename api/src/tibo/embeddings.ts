@@ -4,21 +4,19 @@ import { createGoogle, type GoogleEmbeddingModelOptions } from "@ai-sdk/google";
 import { createAI } from "agents/models/ai-sdk";
 import { embed, embedMany } from "ai";
 
-// ─── Gemini Embedding 2 (via AI Gateway) ────────────────────────────────────────────────────────
-
-export const GEMINI_EMBEDDING_MODEL = "gemini-embedding-2";
-export const GEMINI_EMBEDDING_DIMENSIONS = 768;
-export const GEMINI_EMBEDDING_BATCH_SIZE = 100;
+export const EMBEDDING_MODEL = "gemini-embedding-2";
+export const EMBEDDING_DIMENSIONS = 768;
+export const EMBEDDING_BATCH_SIZE = 100;
 
 export type DocumentInput = string | { readonly text: string; readonly title?: string };
 
-export interface GeminiEmbedEnv {
+export interface EmbedEnv {
   readonly AI: Ai;
   readonly AI_GATEWAY_ID: string;
 }
 
 export interface EmbedCallUsage {
-  readonly model: typeof GEMINI_EMBEDDING_MODEL;
+  readonly model: typeof EMBEDDING_MODEL;
   readonly kind: "documents" | "query";
   readonly count: number;
   readonly tokens: number | null;
@@ -47,17 +45,17 @@ export function formatQueryPrompt(text: string): string {
 
 const GOOGLE_EMBEDDING_OPTIONS = {
   google: {
-    outputDimensionality: GEMINI_EMBEDDING_DIMENSIONS,
+    outputDimensionality: EMBEDDING_DIMENSIONS,
   } satisfies GoogleEmbeddingModelOptions,
 };
 
-function geminiEmbeddingModel(env: GeminiEmbedEnv, options: EmbedOptions) {
+function embeddingModel(env: EmbedEnv, options: EmbedOptions) {
   const ai = createAI({ binding: env.AI, id: env.AI_GATEWAY_ID });
   const metadata: Record<string, string> = {
     purpose: options.purpose ?? "memory",
     ...(options.userId ? { userId: options.userId } : {}),
   };
-  return ai.routed(createGoogle({ apiKey: "gateway" }).embedding(GEMINI_EMBEDDING_MODEL), {
+  return ai.routed(createGoogle({ apiKey: "gateway" }).embedding(EMBEDDING_MODEL), {
     byokAlias: "default",
     metadata,
     headers: { "cf-aig-no-wholesale": "true" },
@@ -70,10 +68,8 @@ function assertEmbeddings(vectors: readonly number[][], expectedCount: number): 
   }
   for (let index = 0; index < vectors.length; index += 1) {
     const vector = vectors[index];
-    if (!vector || vector.length !== GEMINI_EMBEDDING_DIMENSIONS) {
-      throw new Error(
-        `Embedding vector ${index} has length ${vector?.length ?? 0}, expected ${GEMINI_EMBEDDING_DIMENSIONS}`,
-      );
+    if (!vector || vector.length !== EMBEDDING_DIMENSIONS) {
+      throw new Error(`Embedding vector ${index} has length ${vector?.length ?? 0}, expected ${EMBEDDING_DIMENSIONS}`);
     }
     if (vector.some((value) => !Number.isFinite(value))) {
       throw new Error(`Embedding vector ${index} contains a non-finite number`);
@@ -118,16 +114,16 @@ function recordUsage(purpose: string, usage: EmbedCallUsage, onUsage: EmbedOptio
 
 /** Embeds one or more documents with gemini-embedding-2 (768d), batching at most 100 per call. */
 export async function embedDocuments(
-  env: GeminiEmbedEnv,
+  env: EmbedEnv,
   texts: readonly DocumentInput[],
   options: EmbedOptions = {},
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const model = geminiEmbeddingModel(env, options);
+  const model = embeddingModel(env, options);
   const purpose = options.purpose ?? "memory";
   const out: number[][] = [];
-  for (let start = 0; start < texts.length; start += GEMINI_EMBEDDING_BATCH_SIZE) {
-    const values = texts.slice(start, start + GEMINI_EMBEDDING_BATCH_SIZE).map(formatDocumentPrompt);
+  for (let start = 0; start < texts.length; start += EMBEDDING_BATCH_SIZE) {
+    const values = texts.slice(start, start + EMBEDDING_BATCH_SIZE).map(formatDocumentPrompt);
     const started = Date.now();
     const result = await embedMany({
       model,
@@ -140,7 +136,7 @@ export async function embedDocuments(
     recordUsage(
       purpose,
       {
-        model: GEMINI_EMBEDDING_MODEL,
+        model: EMBEDDING_MODEL,
         kind: "documents",
         count: values.length,
         tokens: readPromptTokens(firstResponse?.body),
@@ -155,8 +151,8 @@ export async function embedDocuments(
 }
 
 /** Embeds a single search query with gemini-embedding-2 (768d). */
-export async function embedQuery(env: GeminiEmbedEnv, text: string, options: EmbedOptions = {}): Promise<number[]> {
-  const model = geminiEmbeddingModel(env, options);
+export async function embedQuery(env: EmbedEnv, text: string, options: EmbedOptions = {}): Promise<number[]> {
+  const model = embeddingModel(env, options);
   const purpose = options.purpose ?? "memory";
   const started = Date.now();
   const result = await embed({
@@ -169,7 +165,7 @@ export async function embedQuery(env: GeminiEmbedEnv, text: string, options: Emb
   recordUsage(
     purpose,
     {
-      model: GEMINI_EMBEDDING_MODEL,
+      model: EMBEDDING_MODEL,
       kind: "query",
       count: 1,
       tokens: readPromptTokens(result.response?.body),
@@ -177,51 +173,6 @@ export async function embedQuery(env: GeminiEmbedEnv, text: string, options: Emb
       logId: readLogId(result.providerMetadata, result.response?.headers),
     },
     options.onUsage,
-  );
-  return vector!;
-}
-
-// ─── Legacy Qwen3 embeddings (kept until dual-read migration completes) ─────────────────────────
-
-export const EMBEDDING_MODEL = "@cf/qwen/qwen3-embedding-0.6b";
-export const EMBEDDING_DIMENSIONS = 1024;
-
-const QUERY_INSTRUCTION =
-  "Given a message or question from a user, retrieve facts about them and parts of their past conversations that help answer it";
-
-const LEGACY_BATCH = 24;
-const LEGACY_MAX_CHARS = 6000;
-
-type LegacyEmbedEnv = { readonly AI: Ai };
-
-type EmbeddingRun = (
-  model: typeof EMBEDDING_MODEL,
-  inputs: { documents?: string[]; queries?: string[]; instruction?: string },
-) => Promise<{ data?: number[][]; shape?: number[] }>;
-
-const runLegacy = async (env: LegacyEmbedEnv, inputs: Parameters<EmbeddingRun>[1], count: number) => {
-  const result = await (env.AI.run.bind(env.AI) as unknown as EmbeddingRun)(EMBEDDING_MODEL, inputs);
-  const vectors = result.data ?? [];
-  if (vectors.length !== count || vectors.some((vector) => vector.length !== EMBEDDING_DIMENSIONS)) {
-    throw new Error(`Embedding returned ${vectors.length} vectors for ${count} texts`);
-  }
-  return vectors;
-};
-
-export async function embedDocumentsLegacy(env: LegacyEmbedEnv, texts: readonly string[]): Promise<number[][]> {
-  const out: number[][] = [];
-  for (let start = 0; start < texts.length; start += LEGACY_BATCH) {
-    const documents = texts.slice(start, start + LEGACY_BATCH).map((text) => text.slice(0, LEGACY_MAX_CHARS));
-    out.push(...(await runLegacy(env, { documents }, documents.length)));
-  }
-  return out;
-}
-
-export async function embedQueryLegacy(env: LegacyEmbedEnv, text: string): Promise<number[]> {
-  const [vector] = await runLegacy(
-    env,
-    { queries: [text.slice(0, LEGACY_MAX_CHARS)], instruction: QUERY_INSTRUCTION },
-    1,
   );
   return vector!;
 }

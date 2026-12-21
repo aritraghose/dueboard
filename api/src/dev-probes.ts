@@ -11,11 +11,11 @@ import {
   verdictOf,
 } from "./safety.ts";
 import {
+  EMBEDDING_DIMENSIONS,
+  EMBEDDING_MODEL,
   type EmbedCallUsage,
   embedDocuments,
   embedQuery,
-  GEMINI_EMBEDDING_DIMENSIONS,
-  GEMINI_EMBEDDING_MODEL,
 } from "./tibo/embeddings.ts";
 import { cosine } from "./tibo/memory-rules.ts";
 
@@ -52,7 +52,7 @@ export async function runEmbedProbe(env: AgentEnv): Promise<Response> {
   const norms = allVectors.map(l2Norm);
   const minNorm = Math.min(...norms);
   const maxNorm = Math.max(...norms);
-  const allLength768 = allVectors.every((vector) => vector.length === GEMINI_EMBEDDING_DIMENSIONS);
+  const allLength768 = allVectors.every((vector) => vector.length === EMBEDDING_DIMENSIONS);
   const allUnitNorm = norms.every((norm) => Math.abs(norm - 1) < 1e-4);
 
   const rankings = SAMPLE_QUERIES.map(({ query, expectedIndex }, qIdx) => {
@@ -76,8 +76,8 @@ export async function runEmbedProbe(env: AgentEnv): Promise<Response> {
   const totalTokens = calls.every((c) => c.tokens !== null) ? calls.reduce((sum, c) => sum + (c.tokens ?? 0), 0) : null;
 
   const payload = {
-    model: GEMINI_EMBEDDING_MODEL,
-    dimensions: GEMINI_EMBEDDING_DIMENSIONS,
+    model: EMBEDDING_MODEL,
+    dimensions: EMBEDDING_DIMENSIONS,
     gatewayId: env.AI_GATEWAY_ID,
     checks: {
       allLength768,

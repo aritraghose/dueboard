@@ -2,7 +2,7 @@
 
 import type { ContextSection } from "./context.ts";
 import { addDays, dayIn, startOfDayIn } from "./dates.ts";
-import { embedDocumentsLegacy as embedDocuments, embedQueryLegacy as embedQuery } from "./embeddings.ts";
+import { embedDocuments, embedQuery } from "./embeddings.ts";
 import { type MemoryRow, type MemoryStore, memoryVectorId, parseVectorId } from "./memory.ts";
 import { type MemoryEnv, memoryVector } from "./memory-jobs.ts";
 import {
@@ -94,7 +94,7 @@ export async function recallMemories(ctx: RecallContext, text: string): Promise<
   let relevant: MemoryRow[] = [];
   if (shouldSearchMemories(text)) {
     try {
-      const vector = await embedQuery(ctx.env, text);
+      const vector = await embedQuery(ctx.env, text, { userId: ctx.userId, purpose: "recall" });
       const { matches } = await ctx.env.MEMORY.query(vector, {
         namespace: ctx.userId,
         topK: RELEVANT_MEMORIES,
@@ -153,7 +153,7 @@ export async function searchConversation(
   let meaning: { day: string; text: string }[] = [];
   let memories: MemoryRow[] = [];
   try {
-    const vector = await embedQuery(ctx.env, input.query);
+    const vector = await embedQuery(ctx.env, input.query, { userId: ctx.userId, purpose: "recall" });
     const [chunks, facts] = await Promise.all([
       ctx.env.MEMORY.query(vector, { namespace: ctx.userId, topK: 6, filter: filter("message") }),
       ctx.env.MEMORY.query(vector, { namespace: ctx.userId, topK: 4, filter: filter("memory") }),
@@ -214,7 +214,7 @@ export async function remember(
 
   let similar: MemoryRow[] = [];
   try {
-    const [vector] = await embedDocuments(ctx.env, [memory.text]);
+    const [vector] = await embedDocuments(ctx.env, [memory.text], { userId: ctx.userId, purpose: "memory" });
     await ctx.env.MEMORY.upsert([memoryVector(memory, vector!, ctx.userId)]);
     ctx.store.markMemoriesEmbedded([memory.id]);
     if (replacing.length > 0) await ctx.env.MEMORY.deleteByIds(replacing.map((old) => memoryVectorId(old.id)));
@@ -262,7 +262,7 @@ export async function forget(ctx: RecallContext, refs: MemoryRefs, input: { refs
   if (!input.about?.trim()) {
     return { forgotten: [], answer: { error: "Say which memory: pass refs, or `about` to look it up first." } };
   }
-  const vector = await embedQuery(ctx.env, input.about);
+  const vector = await embedQuery(ctx.env, input.about, { userId: ctx.userId, purpose: "recall" });
   const { matches } = await ctx.env.MEMORY.query(vector, {
     namespace: ctx.userId,
     topK: 5,

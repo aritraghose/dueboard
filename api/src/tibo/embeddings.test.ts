@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  EMBEDDING_BATCH_SIZE,
+  EMBEDDING_DIMENSIONS,
+  EMBEDDING_MODEL,
   type EmbedCallUsage,
+  type EmbedEnv,
   embedDocuments,
   embedQuery,
   formatDocumentPrompt,
   formatQueryPrompt,
-  GEMINI_EMBEDDING_BATCH_SIZE,
-  GEMINI_EMBEDDING_DIMENSIONS,
-  GEMINI_EMBEDDING_MODEL,
-  type GeminiEmbedEnv,
 } from "./embeddings.ts";
 
 interface CapturedRequest {
@@ -18,7 +18,7 @@ interface CapturedRequest {
   readonly body: unknown;
 }
 
-const unitVector = (dims = GEMINI_EMBEDDING_DIMENSIONS, seed = 0): number[] => {
+const unitVector = (dims = EMBEDDING_DIMENSIONS, seed = 0): number[] => {
   const values = Array.from({ length: dims }, (_, i) => ((i + seed) % 7) + 1);
   const norm = Math.sqrt(values.reduce((sum, x) => sum + x * x, 0));
   return values.map((x) => x / norm);
@@ -34,7 +34,7 @@ const quiet = <T>(run: () => Promise<T>) => {
 
 function mockGatewayEnv(
   options: { dims?: number; overrideCount?: number; promptTokens?: number; logId?: string } = {},
-): { env: GeminiEmbedEnv; requests: CapturedRequest[] } {
+): { env: EmbedEnv; requests: CapturedRequest[] } {
   const requests: CapturedRequest[] = [];
   const fetchMock = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -48,7 +48,7 @@ function mockGatewayEnv(
     const body = bodyText ? JSON.parse(bodyText) : null;
     requests.push({ url, method: init?.method ?? "GET", headers, body });
 
-    const dims = options.dims ?? GEMINI_EMBEDDING_DIMENSIONS;
+    const dims = options.dims ?? EMBEDDING_DIMENSIONS;
     const responseHeaders: Record<string, string> = { "content-type": "application/json" };
     if (options.logId) responseHeaders["cf-aig-log-id"] = options.logId;
 
@@ -112,11 +112,11 @@ describe("gateway routing and options", () => {
       }),
     );
 
-    expect(vector).toHaveLength(GEMINI_EMBEDDING_DIMENSIONS);
+    expect(vector).toHaveLength(EMBEDDING_DIMENSIONS);
     expect(requests).toHaveLength(1);
     const req = requests[0]!;
     expect(req.url).toBe(
-      `https://workers-binding.ai/ai-gateway/gateways/gw-test/google-ai-studio/v1beta/models/${GEMINI_EMBEDDING_MODEL}:embedContent`,
+      `https://workers-binding.ai/ai-gateway/gateways/gw-test/google-ai-studio/v1beta/models/${EMBEDDING_MODEL}:embedContent`,
     );
     expect(req.headers["cf-aig-byok-alias"]).toBe("default");
     expect(req.headers["cf-aig-no-wholesale"]).toBe("true");
@@ -124,13 +124,13 @@ describe("gateway routing and options", () => {
     expect(req.headers["x-goog-api-key"]).toBeUndefined();
     expect(req.headers.authorization).toBeUndefined();
     expect(req.body).toEqual({
-      model: `models/${GEMINI_EMBEDDING_MODEL}`,
+      model: `models/${EMBEDDING_MODEL}`,
       content: { parts: [{ text: "task: search result | query: allergic to peanuts?" }] },
-      outputDimensionality: GEMINI_EMBEDDING_DIMENSIONS,
+      outputDimensionality: EMBEDDING_DIMENSIONS,
     });
     expect(usages).toHaveLength(1);
     expect(usages[0]).toMatchObject({
-      model: GEMINI_EMBEDDING_MODEL,
+      model: EMBEDDING_MODEL,
       kind: "query",
       count: 1,
       tokens: 14,
@@ -151,11 +151,11 @@ describe("gateway routing and options", () => {
     );
 
     expect(vectors).toHaveLength(2);
-    expect(vectors[0]).toHaveLength(GEMINI_EMBEDDING_DIMENSIONS);
+    expect(vectors[0]).toHaveLength(EMBEDDING_DIMENSIONS);
     expect(requests).toHaveLength(1);
     const req = requests[0]!;
     expect(req.url).toBe(
-      `https://workers-binding.ai/ai-gateway/gateways/gw-test/google-ai-studio/v1beta/models/${GEMINI_EMBEDDING_MODEL}:batchEmbedContents`,
+      `https://workers-binding.ai/ai-gateway/gateways/gw-test/google-ai-studio/v1beta/models/${EMBEDDING_MODEL}:batchEmbedContents`,
     );
     expect(req.headers["cf-aig-byok-alias"]).toBe("default");
     expect(req.headers["cf-aig-no-wholesale"]).toBe("true");
@@ -171,7 +171,7 @@ describe("gateway routing and options", () => {
     expect(body.requests).toHaveLength(2);
     expect(body.requests[0]!.content.parts).toEqual([{ text: "title: none | text: Lives in Seattle." }]);
     expect(body.requests[1]!.content.parts).toEqual([{ text: "title: Dec 21 | text: Started marathon training." }]);
-    expect(body.requests[0]!.outputDimensionality).toBe(GEMINI_EMBEDDING_DIMENSIONS);
+    expect(body.requests[0]!.outputDimensionality).toBe(EMBEDDING_DIMENSIONS);
     expect(body.requests[0]!.taskType).toBeUndefined();
     expect(usages[0]).toMatchObject({ kind: "documents", count: 2, tokens: 32, logId: "log-d1" });
   });
@@ -194,7 +194,7 @@ describe("batching", () => {
     expect(vectors).toHaveLength(205);
     expect(requests).toHaveLength(3);
     const sizes = requests.map((req) => (req.body as { requests: unknown[] }).requests.length);
-    expect(sizes).toEqual([GEMINI_EMBEDDING_BATCH_SIZE, GEMINI_EMBEDDING_BATCH_SIZE, 5]);
+    expect(sizes).toEqual([EMBEDDING_BATCH_SIZE, EMBEDDING_BATCH_SIZE, 5]);
   });
 
   test("handles a trailing batch of 1 via single embedContent", async () => {
