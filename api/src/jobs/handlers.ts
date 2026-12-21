@@ -1,10 +1,13 @@
 import type { TiboProactiveContext } from "../domain-client.ts";
+import { type MemoryAgentRpc, runMemoryPipeline } from "../tibo/memory-pipeline.ts";
+import { MEMORY_RUN_DAILY_CAP } from "../tibo/memory-rules.ts";
 import { createJobRegistry, type JobRegistry } from "./registry.ts";
 import { proactiveRegistrationOf } from "./scheduler-rules.ts";
 import type { JobHandler } from "./types.ts";
 
 export const MAINTENANCE_DAILY_CAP = 1000;
 export const PROACTIVE_CHECKIN_DAILY_CAP = 3;
+export { MEMORY_RUN_DAILY_CAP };
 
 export const tiboEventsHandler: JobHandler<"tibo.events"> = {
   type: "tibo.events",
@@ -84,6 +87,47 @@ export const tiboWipeHandler: JobHandler<"tibo.wipe"> = {
   },
 };
 
+export const memoryRunHandler: JobHandler<"memory.run"> = {
+  type: "memory.run",
+  touchesNeon: false,
+  maxPerUserPerDay: MEMORY_RUN_DAILY_CAP,
+  async run(job, ctx) {
+    if (!ctx.memoryEnv) {
+      return { status: "retry", error: "Memory pipeline environment unavailable" };
+    }
+    const agent = await ctx.getTiboAgent(job.userId);
+    if (
+      !agent.memoryCheckout ||
+      !agent.memoryFetchActive ||
+      !agent.memoryCommit ||
+      !agent.memoryMarkEmbedded ||
+      !agent.memoryReleaseLease
+    ) {
+      return { status: "retry", error: "Tibo agent memory RPC unavailable" };
+    }
+    return runMemoryPipeline(
+      {
+        id: job.id,
+        userId: job.userId,
+        ...(job.payload.trigger ? { trigger: job.payload.trigger } : {}),
+        ...(job.payload.scrubDays ? { scrubDays: job.payload.scrubDays } : {}),
+        ...(job.payload.forgottenText ? { forgottenText: job.payload.forgottenText } : {}),
+      },
+      {
+        env: ctx.memoryEnv,
+        agent: agent as MemoryAgentRpc,
+        now: ctx.now,
+      },
+    );
+  },
+};
+
 export function createDefaultJobRegistry(): JobRegistry {
-  return createJobRegistry([tiboEventsHandler, proactiveCheckInHandler, relaySyncHandler, tiboWipeHandler]);
+  return createJobRegistry([
+    tiboEventsHandler,
+    proactiveCheckInHandler,
+    relaySyncHandler,
+    tiboWipeHandler,
+    memoryRunHandler,
+  ]);
 }

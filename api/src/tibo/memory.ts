@@ -1,11 +1,27 @@
 /// <reference types="@cloudflare/workers-types" />
 
-import type { AttachmentStore, StoredAttachment } from "./attachments.ts";
-import { dayIn } from "./dates.ts";
+import type { AttachmentStore, FileNote, StoredAttachment } from "./attachments.ts";
+import { dayIn, startOfDayIn } from "./dates.ts";
 import { EMBEDDING_MODEL } from "./embeddings.ts";
-import { EXTRACT_MAX, INLINE_RECONCILE_LIMIT, NOTES_PER_RUN, type SummaryLevel } from "./memory-rules.ts";
+import {
+  ACTIVE_MEMORY_CAP,
+  CONSOLIDATION_HARD_THRESHOLD,
+  EXTRACT_MAX,
+  INLINE_RECONCILE_LIMIT,
+  NOTES_PER_RUN,
+  needsConsolidation,
+  periodEnd,
+  periodStart,
+  type SummaryLevel,
+} from "./memory-rules.ts";
 import type { TiboMemory, TiboMemoryKind, TiboMessage } from "./protocol.ts";
 import type { Thread } from "./thread.ts";
+
+export interface MemoryEnv {
+  readonly AI: Ai;
+  readonly AI_GATEWAY_ID: string;
+  readonly MEMORY: Vectorize;
+}
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS summaries (
@@ -152,6 +168,25 @@ export const parseVectorId = (vectorId: string) =>
       ? ({ type: "summary", id: vectorId.slice(2) } as const)
       : null;
 
+export const memoryVector = (memory: MemoryRow, values: number[], userId: string): VectorizeVector => ({
+  id: memoryVectorId(memory.id),
+  values,
+  namespace: userId,
+  metadata: { type: "memory", kind: memory.kind, created_at: memory.createdAt },
+});
+
+export const summaryVector = (
+  summary: SummaryRow,
+  values: number[],
+  userId: string,
+  timeZone: string,
+): VectorizeVector => ({
+  id: summaryVectorId(summary.periodStart),
+  values,
+  namespace: userId,
+  metadata: { type: "summary", created_at: startOfDayIn(timeZone, summary.periodStart) },
+});
+
 export type StateKey =
   | "summarized_seq"
   | "extracted_seq"
@@ -166,7 +201,9 @@ export type StateKey =
   | "job_lease_until"
   | "last_consolidated_at"
   | "next_job_due_at"
-  | "memory_alarms_migrated";
+  | "memory_alarms_migrated"
+  | "pending_vector_deletes"
+  | "committed_job_ids";
 
 export interface MemoryUpdatePatch {
   readonly text?: string;
@@ -255,11 +292,53 @@ export class MemoryStore {
     return this.get("job_lease_id") === leaseId && this.getNumber("job_lease_until") > now;
   }
 
+  hasActiveLease(now = Date.now()): boolean {
+    return this.get("job_lease_id") !== null && this.getNumber("job_lease_until") > now;
+  }
+
   releaseLease(leaseId: string): boolean {
     if (this.get("job_lease_id") !== leaseId) return false;
     this.deleteState("job_lease_id");
     this.deleteState("job_lease_until");
     return true;
+  }
+
+  clearLease() {
+    this.deleteState("job_lease_id");
+    this.deleteState("job_lease_until");
+  }
+
+  pendingVectorDeletes(): string[] {
+    const raw = this.get("pending_vector_deletes");
+    return raw ? (JSON.parse(raw) as string[]) : [];
+  }
+
+  addPendingVectorDeletes(ids: readonly string[]) {
+    if (ids.length === 0) return;
+    const merged = [...new Set([...this.pendingVectorDeletes(), ...ids])];
+    this.set("pending_vector_deletes", JSON.stringify(merged));
+  }
+
+  clearPendingVectorDeletes(ids: readonly string[]) {
+    if (ids.length === 0) return;
+    const drop = new Set(ids);
+    const remaining = this.pendingVectorDeletes().filter((id) => !drop.has(id));
+    if (remaining.length === 0) this.deleteState("pending_vector_deletes");
+    else this.set("pending_vector_deletes", JSON.stringify(remaining));
+  }
+
+  hasCommittedJob(jobId: string): boolean {
+    const raw = this.get("committed_job_ids");
+    if (!raw) return false;
+    return (JSON.parse(raw) as string[]).includes(jobId);
+  }
+
+  recordCommittedJob(jobId: string) {
+    const raw = this.get("committed_job_ids");
+    const list = raw ? (JSON.parse(raw) as string[]) : [];
+    if (list.includes(jobId)) return;
+    const next = [...list, jobId].slice(-25);
+    this.set("committed_job_ids", JSON.stringify(next));
   }
 
   dirtyRollups(): Set<string> {
@@ -353,6 +432,11 @@ export class MemoryStore {
         day,
       );
     }
+  }
+
+  deleteSummary(level: SummaryLevel, periodStart: string): boolean {
+    const res = this.sql.exec(`DELETE FROM summaries WHERE level = ? AND period_start = ?`, level, periodStart);
+    return res.rowsWritten > 0;
   }
 
   searchSummaries(
@@ -462,6 +546,29 @@ export class MemoryStore {
         now,
       )
       .one().n;
+  }
+
+  nextExpiryAt(): number | null {
+    return (
+      this.sql
+        .exec<{ next: number | null }>(
+          `SELECT min(expires_at) AS next FROM memories WHERE status = 'active' AND expires_at IS NOT NULL`,
+        )
+        .one().next ?? null
+    );
+  }
+
+  autoMemoriesForConsolidation(limit: number, now = Date.now()): MemoryRow[] {
+    return this.sql
+      .exec<MemoryDbRow>(
+        `SELECT * FROM memories
+         WHERE status = 'active' AND source = 'auto' AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY created_at ASC, id ASC LIMIT ?`,
+        now,
+        limit,
+      )
+      .toArray()
+      .map(toMemory);
   }
 
   searchActiveMemories(terms: readonly string[], limit: number, now = Date.now()): MemoryRow[] {
@@ -694,10 +801,11 @@ export class MemoryStore {
 
 // ─── 3-phase checkout / commit / embed bookends (used by stateless memory pipeline) ─────────────
 
-export type MemoryJobTrigger = "turn" | "idle" | "daily" | "continue" | "forget";
+export type MemoryJobTrigger = "turn" | "idle" | "daily" | "continue" | "forget" | "manual";
 
 export interface MemoryCheckoutInput {
   readonly leaseId: string;
+  readonly jobId?: string;
   readonly trigger: MemoryJobTrigger;
   readonly now: number;
   readonly cap: { readonly modelCalls: number; readonly embeddings: number };
@@ -713,6 +821,7 @@ export interface MemoryWorkPlan {
   readonly timeZone: string;
   readonly firstName: string;
   readonly today: string;
+  readonly alreadyCommitted: boolean;
   readonly budget: { readonly modelCalls: number; readonly embeddings: number };
   readonly watermarks: {
     readonly extractedSeq: number;
@@ -720,13 +829,17 @@ export interface MemoryWorkPlan {
     readonly lastConsolidatedAt: number | null;
   };
   readonly expiredVectorIds: readonly string[];
+  readonly pendingVectorDeletes: readonly string[];
   readonly pendingFiles: readonly (StoredAttachment & { readonly messageId: string; readonly messageBody: string })[];
+  readonly fileNotes: Readonly<Record<string, FileNote>>;
   readonly extractMessages: readonly (TiboMessage & { readonly seq: number })[];
   readonly unsummarizedMessages: readonly (TiboMessage & { readonly seq: number })[];
   readonly dirtyRollups: readonly string[];
+  readonly existingSummaries: readonly SummaryRow[];
   readonly activeCount: number;
   readonly activeMemories: readonly MemoryRow[];
   readonly recentMemories: readonly MemoryRow[];
+  readonly consolidationCandidates: readonly MemoryRow[];
   readonly unembeddedMemories: readonly MemoryRow[];
   readonly unembeddedSummaries: readonly SummaryRow[];
   readonly scrubDays: readonly string[];
@@ -738,6 +851,7 @@ export type MemoryCheckoutResult =
   | { readonly ok: false; readonly skipped: "busy" | "nothing" | "budget" };
 
 export interface MemoryCommitDelta {
+  readonly jobId?: string;
   readonly now?: number;
   readonly today?: string;
   readonly fileNotes?: readonly {
@@ -787,12 +901,24 @@ export interface MemoryCommitDelta {
     readonly throughMessageId: string;
     readonly throughSeq: number;
   }[];
+  readonly deleteSummaries?: readonly {
+    readonly level: SummaryLevel;
+    readonly periodStart: string;
+  }[];
   readonly addDirtyRollups?: readonly string[];
   readonly clearDirtyRollups?: readonly string[];
   readonly extractedSeq?: number;
   readonly summarizedSeq?: number;
   readonly lastConsolidatedAt?: number;
   readonly spent?: { readonly modelCalls: number; readonly embeddings: number };
+}
+
+export interface MemoryMarkEmbeddedInput {
+  readonly memoryIds?: readonly string[];
+  readonly summaryDays?: readonly string[];
+  readonly deletedVectorIds?: readonly string[];
+  readonly spent?: { readonly embeddings: number };
+  readonly today?: string;
 }
 
 export type MemoryCommitResult =
@@ -804,6 +930,51 @@ export type MemoryCommitResult =
     }
   | { readonly ok: false; readonly reason: "lease_lost" };
 
+function collectExistingSummaries(
+  store: MemoryStore,
+  input: {
+    readonly unsummarizedDays: ReadonlySet<string>;
+    readonly scrubDays: readonly string[];
+    readonly dirtyRollups: readonly string[];
+  },
+): SummaryRow[] {
+  const byKey = new Map<string, SummaryRow>();
+  const add = (row: SummaryRow | null) => {
+    if (row) byKey.set(`${row.level}:${row.periodStart}`, row);
+  };
+  const monthStarts = new Set<string>();
+  const yearStarts = new Set<string>();
+
+  for (const day of input.unsummarizedDays) {
+    add(store.summary("day", day));
+    monthStarts.add(periodStart("month", day));
+    yearStarts.add(periodStart("year", day));
+  }
+  for (const day of input.scrubDays) {
+    add(store.summary("day", day));
+    monthStarts.add(periodStart("month", day));
+    yearStarts.add(periodStart("year", day));
+  }
+  for (const key of input.dirtyRollups) {
+    if (key.startsWith("month:")) {
+      const mStart = key.slice("month:".length);
+      monthStarts.add(mStart);
+      yearStarts.add(periodStart("year", mStart));
+    } else if (key.startsWith("year:")) {
+      yearStarts.add(key.slice("year:".length));
+    }
+  }
+  for (const mStart of monthStarts) {
+    add(store.summary("month", mStart));
+    for (const dayRow of store.summariesBetween("day", mStart, periodEnd("month", mStart))) add(dayRow);
+  }
+  for (const yStart of yearStarts) {
+    add(store.summary("year", yStart));
+    for (const monthRow of store.summariesBetween("month", yStart, periodEnd("year", yStart))) add(monthRow);
+  }
+  return [...byKey.values()];
+}
+
 export function memoryCheckout(
   deps: { readonly store: MemoryStore; readonly thread: Thread; readonly files: AttachmentStore },
   input: MemoryCheckoutInput,
@@ -813,13 +984,62 @@ export function memoryCheckout(
     return { ok: false, skipped: "busy" };
   }
 
-  const expiredIds = store.sweepExpired(input.now);
-  const expiredVectorIds = expiredIds.map(memoryVectorId);
-
   const timeZone = store.get("time_zone") ?? "UTC";
   const firstName = store.get("first_name") ?? "the user";
   const today = dayIn(timeZone, new Date(input.now));
   const budget = store.budgetRemaining(today, input.cap);
+  const extractedSeq = store.getNumber("extracted_seq");
+  const summarizedSeq = store.getNumber("summarized_seq");
+  const lastConsolidatedRaw = store.get("last_consolidated_at");
+  const lastConsolidatedAt = lastConsolidatedRaw === null ? null : Number(lastConsolidatedRaw);
+  const activeCount = store.countActive(input.now);
+  const unembeddedMemories = store.memoriesToEmbed(50, input.now);
+  const unembeddedSummaries = store.summariesToEmbed(50);
+
+  // If this exact job already committed and is retrying after a Phase 4 Vectorize error,
+  // skip all LLM work and return only the remaining Vectorize upserts/deletes.
+  if (input.jobId && store.hasCommittedJob(input.jobId)) {
+    const pendingVectorDeletes = store.pendingVectorDeletes();
+    if (unembeddedMemories.length === 0 && unembeddedSummaries.length === 0 && pendingVectorDeletes.length === 0) {
+      store.releaseLease(input.leaseId);
+      return { ok: false, skipped: "nothing" };
+    }
+    return {
+      ok: true,
+      plan: {
+        leaseId: input.leaseId,
+        leaseUntil: input.now + JOB_LEASE_MS,
+        trigger: input.trigger,
+        now: input.now,
+        timeZone,
+        firstName,
+        today,
+        alreadyCommitted: true,
+        budget,
+        watermarks: { extractedSeq, summarizedSeq, lastConsolidatedAt },
+        expiredVectorIds: [],
+        pendingVectorDeletes,
+        pendingFiles: [],
+        fileNotes: {},
+        extractMessages: [],
+        unsummarizedMessages: [],
+        dirtyRollups: [],
+        existingSummaries: [],
+        activeCount,
+        activeMemories: [],
+        recentMemories: [],
+        consolidationCandidates: [],
+        unembeddedMemories,
+        unembeddedSummaries,
+        scrubDays: [],
+      },
+    };
+  }
+
+  const expiredIds = store.sweepExpired(input.now);
+  const expiredVectorIds = expiredIds.map(memoryVectorId);
+  if (expiredVectorIds.length > 0) store.addPendingVectorDeletes(expiredVectorIds);
+  const pendingVectorDeletes = store.pendingVectorDeletes();
 
   // Defense in depth: never let files on flagged messages enter noting or extraction.
   const rawPending = files.pendingNotes(NOTES_PER_RUN * 2);
@@ -835,11 +1055,6 @@ export function memoryCheckout(
     }
   }
 
-  const extractedSeq = store.getNumber("extracted_seq");
-  const summarizedSeq = store.getNumber("summarized_seq");
-  const lastConsolidatedRaw = store.get("last_consolidated_at");
-  const lastConsolidatedAt = lastConsolidatedRaw === null ? null : Number(lastConsolidatedRaw);
-
   const readForExtract = thread.after(extractedSeq, EXTRACT_MAX);
   const waitingIndex = readForExtract.findIndex((message) => {
     if (message.flagged || !message.attachments || message.attachments.length === 0) return false;
@@ -851,20 +1066,36 @@ export function memoryCheckout(
   const unsummarizedMessages = thread.after(summarizedSeq, 600);
   const dirtyRollups = [...store.dirtyRollups()].sort();
 
-  const activeCount = store.countActive(input.now);
+  const attachmentIds = new Set<string>();
+  for (const message of [...extractMessages, ...unsummarizedMessages]) {
+    for (const attachment of message.attachments ?? []) attachmentIds.add(attachment.id);
+  }
+  const fileNotes: Record<string, FileNote> = Object.fromEntries(files.notes([...attachmentIds]));
+
+  const unsummarizedDays = new Set<string>();
+  for (const message of unsummarizedMessages) {
+    unsummarizedDays.add(dayIn(timeZone, new Date(message.createdAt)));
+  }
+  const scrubDays = input.scrubDays ?? [];
+  const existingSummaries = collectExistingSummaries(store, { unsummarizedDays, scrubDays, dirtyRollups });
+
   const activeMemories =
     activeCount <= INLINE_RECONCILE_LIMIT ? store.listActive(INLINE_RECONCILE_LIMIT, input.now) : [];
   const recentMemories = store.recentActive(CHECKOUT_RECENT_LIMIT, input.now);
-  const unembeddedMemories = store.memoriesToEmbed(50, input.now);
-  const unembeddedSummaries = store.summariesToEmbed(50);
-  const scrubDays = input.scrubDays ?? [];
+  const shouldConsolidate =
+    (input.trigger === "daily" || activeCount >= CONSOLIDATION_HARD_THRESHOLD) &&
+    needsConsolidation({ activeCount, lastConsolidatedAt, now: input.now });
+  const consolidationCandidates = shouldConsolidate
+    ? store.autoMemoriesForConsolidation(ACTIVE_MEMORY_CAP, input.now)
+    : [];
 
   const hasWork =
-    expiredVectorIds.length > 0 ||
+    pendingVectorDeletes.length > 0 ||
     pendingFiles.length > 0 ||
     extractMessages.length > 0 ||
     unsummarizedMessages.length > 0 ||
     dirtyRollups.length > 0 ||
+    consolidationCandidates.length > 0 ||
     unembeddedMemories.length > 0 ||
     unembeddedSummaries.length > 0 ||
     scrubDays.length > 0 ||
@@ -875,9 +1106,14 @@ export function memoryCheckout(
     return { ok: false, skipped: "nothing" };
   }
 
-  if (expiredVectorIds.length === 0 && budget.modelCalls <= 0 && budget.embeddings <= 0) {
+  if (pendingVectorDeletes.length === 0 && budget.modelCalls <= 0 && budget.embeddings <= 0) {
     store.releaseLease(input.leaseId);
     return { ok: false, skipped: "budget" };
+  }
+
+  const nextDueAt = store.getNumber("next_job_due_at");
+  if (nextDueAt > 0 && nextDueAt <= input.now + 60_000) {
+    store.deleteState("next_job_due_at");
   }
 
   return {
@@ -890,16 +1126,21 @@ export function memoryCheckout(
       timeZone,
       firstName,
       today,
+      alreadyCommitted: false,
       budget,
       watermarks: { extractedSeq, summarizedSeq, lastConsolidatedAt },
       expiredVectorIds,
+      pendingVectorDeletes,
       pendingFiles,
+      fileNotes,
       extractMessages,
       unsummarizedMessages,
       dirtyRollups,
+      existingSummaries,
       activeCount,
       activeMemories,
       recentMemories,
+      consolidationCandidates,
       unembeddedMemories,
       unembeddedSummaries,
       scrubDays,
@@ -991,6 +1232,11 @@ export function memoryCommit(
     }
   }
 
+  for (const del of delta.deleteSummaries ?? []) {
+    store.deleteSummary(del.level, del.periodStart);
+    if (del.level === "day") deleteVectorIds.push(summaryVectorId(del.periodStart));
+  }
+
   if (delta.addDirtyRollups?.length || delta.clearDirtyRollups?.length) {
     const dirty = store.dirtyRollups();
     for (const key of delta.clearDirtyRollups ?? []) dirty.delete(key);
@@ -1018,16 +1264,24 @@ export function memoryCommit(
     store.recordSpend(delta.spent, today);
   }
 
+  if (deleteVectorIds.length > 0) store.addPendingVectorDeletes(deleteVectorIds);
+  if (delta.jobId) store.recordCommittedJob(delta.jobId);
+
   store.releaseLease(leaseId);
   return { ok: true, upsertMemories, upsertSummaries, deleteVectorIds };
 }
 
-export function memoryMarkEmbedded(
-  store: MemoryStore,
-  input: { readonly memoryIds?: readonly string[]; readonly summaryDays?: readonly string[] },
-) {
+export function memoryMarkEmbedded(store: MemoryStore, input: MemoryMarkEmbeddedInput) {
   if (input.memoryIds && input.memoryIds.length > 0) store.markMemoriesEmbedded(input.memoryIds);
   if (input.summaryDays && input.summaryDays.length > 0) store.markSummariesEmbedded(input.summaryDays);
+  if (input.deletedVectorIds && input.deletedVectorIds.length > 0) {
+    store.clearPendingVectorDeletes(input.deletedVectorIds);
+  }
+  if (input.spent && input.spent.embeddings > 0) {
+    const timeZone = store.get("time_zone") ?? "UTC";
+    const today = input.today ?? dayIn(timeZone, new Date());
+    store.recordSpend({ modelCalls: 0, embeddings: input.spent.embeddings }, today);
+  }
 }
 
 export function memoryReleaseLease(store: MemoryStore, leaseId: string): boolean {

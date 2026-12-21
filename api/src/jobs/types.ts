@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TIBO_EVENT_KIND } from "../domain/tibo/tibo-constants.ts";
 import type { DomainBinding, TiboEventJson, TiboProactiveContext } from "../domain-client.ts";
+import type { MemoryAgentRpc, MemoryPipelineEnv } from "../tibo/memory-pipeline.ts";
 import type { ProactiveSchedulerRpc } from "./scheduler-rules.ts";
 
 export const JOB_TYPES = [
@@ -31,8 +32,9 @@ const TiboEventSchema = z
 export const JOB_PAYLOAD_SCHEMAS = {
   "memory.run": z
     .object({
-      trigger: z.enum(["turn", "idle", "midnight", "retry", "manual"]).optional(),
-      cursor: z.string().max(128).optional(),
+      trigger: z.enum(["turn", "idle", "daily", "continue", "forget", "manual"]).optional(),
+      scrubDays: z.array(IsoDay).max(20).optional(),
+      forgottenText: z.string().min(1).max(400).optional(),
     })
     .strict(),
   "memory.migrate": z
@@ -86,7 +88,12 @@ export interface JobEnvelope<T extends JobType = JobType> {
 
 export type JobOutcome =
   | { readonly status: "done" | "skipped"; readonly reason?: string; readonly metrics?: Record<string, number> }
-  | { readonly status: "more"; readonly delaySeconds: number; readonly nextPayload?: unknown }
+  | {
+      readonly status: "more";
+      readonly delaySeconds: number;
+      readonly nextPayload?: unknown;
+      readonly metrics?: Record<string, number>;
+    }
   | { readonly status: "retry"; readonly delaySeconds?: number; readonly error: string };
 
 export interface JobEnqueueOptions {
@@ -98,7 +105,7 @@ export type ProactiveCheckInJobResult =
   | { readonly status: "skipped"; readonly reason: string }
   | { readonly status: "retry"; readonly error: string };
 
-export interface TiboJobTarget {
+export interface TiboJobTarget extends Partial<MemoryAgentRpc> {
   deliverEvents(events: readonly TiboEventJson[], context?: TiboProactiveContext): Promise<{ readonly ok: true }>;
   relaySync(relayId: string): Promise<{ readonly ok: boolean }>;
   wipe(): Promise<unknown>;
@@ -112,6 +119,7 @@ export interface JobRuntime {
   readonly getTiboAgent: (userId: string) => Promise<TiboJobTarget>;
   readonly domain?: DomainBinding;
   readonly scheduler?: ProactiveSchedulerRpc;
+  readonly memoryEnv?: MemoryPipelineEnv;
 }
 
 export interface JobHandler<T extends JobType = JobType> {

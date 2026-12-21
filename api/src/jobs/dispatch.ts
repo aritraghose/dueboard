@@ -1,4 +1,5 @@
 import type { DomainBinding } from "../domain-client.ts";
+import type { MemoryPipelineEnv } from "../tibo/memory-pipeline.ts";
 import { type BgLogSink, consoleLogSink, logBgDlq, logBgJob } from "./log.ts";
 import type { JobRegistry } from "./registry.ts";
 import type { ProactiveSchedulerRpc } from "./scheduler-rules.ts";
@@ -115,6 +116,7 @@ export interface DispatchOptions {
   readonly getTiboAgent: (userId: string) => Promise<TiboJobTarget>;
   readonly domain?: DomainBinding;
   readonly scheduler?: ProactiveSchedulerRpc;
+  readonly memoryEnv?: MemoryPipelineEnv;
   readonly maxRetries?: number;
   readonly capStore?: DailyCapStore;
   readonly idempotencyStore?: IdempotencyStore;
@@ -293,6 +295,7 @@ export async function dispatchJobBatch(
       // Enforce touchesNeon at runtime: non-Neon handlers never receive the DomainWorker binding.
       ...(handler.touchesNeon && options.domain ? { domain: options.domain } : {}),
       ...(options.scheduler ? { scheduler: options.scheduler } : {}),
+      ...(options.memoryEnv ? { memoryEnv: options.memoryEnv } : {}),
     };
 
     let outcome: JobOutcome;
@@ -334,7 +337,7 @@ export async function dispatchJobBatch(
             attempt: message.attempts,
             durationMs: Math.max(0, now() - startedAt),
             neon: handler.touchesNeon,
-            aiCalls: 0,
+            aiCalls: outcome.metrics?.aiCalls ?? 0,
             lagMs,
           },
           sink,

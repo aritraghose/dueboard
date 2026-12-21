@@ -72,6 +72,13 @@ export default {
       getTiboAgent: (userId) => getAgentByName(env.TiboAgent as DurableObjectNamespace<TiboAgent>, userId),
       domain: env.DOMAIN,
       scheduler,
+      memoryEnv: {
+        AI: env.AI,
+        AI_GATEWAY_ID: env.AI_GATEWAY_ID,
+        MEMORY: env.MEMORY,
+        TIBO_FILES: env.TIBO_FILES,
+        dev: env.TIBO_DEV === "true",
+      },
       capStore,
       idempotencyStore,
     });

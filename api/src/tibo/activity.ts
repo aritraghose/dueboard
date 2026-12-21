@@ -108,6 +108,30 @@ export class ActivityLog {
     if (row) this.emit(toActivity(row));
   }
 
+  record(input: {
+    kind: TiboActivityKind;
+    label: string;
+    detail?: string;
+    status?: Exclude<TiboActivityStatus, "running">;
+    now?: number;
+  }) {
+    const at = input.now ?? Date.now();
+    const row = this.sql
+      .exec<Row>(
+        `INSERT INTO activity_log (id, parent_id, kind, label, detail, status, started_at, ended_at)
+         VALUES (?, NULL, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        crypto.randomUUID(),
+        input.kind,
+        clip(input.label),
+        input.detail ? clip(input.detail) : null,
+        input.status ?? "done",
+        at,
+        at,
+      )
+      .one();
+    this.emit(toActivity(row));
+  }
+
   running(): TiboActivity[] {
     return this.sql
       .exec<Row>(`SELECT * FROM activity_log WHERE status = 'running' ORDER BY started_at`)

@@ -54,7 +54,19 @@ import {
   imageRefusal,
   parseImageRef,
 } from "./image-rules.ts";
-import { MemoryStore } from "./memory.ts";
+import {
+  memoryCheckout as checkoutMemoryStore,
+  memoryCommit as commitMemoryStore,
+  type MemoryCheckoutInput,
+  type MemoryCheckoutResult,
+  type MemoryCommitDelta,
+  type MemoryCommitResult,
+  type MemoryMarkEmbeddedInput,
+  type MemoryRow,
+  MemoryStore,
+  memoryMarkEmbedded as markMemoryStoreEmbedded,
+  memoryReleaseLease as releaseMemoryStoreLease,
+} from "./memory.ts";
 import { type JobContext, MemoryJobs } from "./memory-jobs.ts";
 import { DAILY_JOB_CAP, DEV_DAILY_JOB_CAP, estimateTokens, nextTurnMemoryJob, SETTLE_MS } from "./memory-rules.ts";
 import { MEMORY_JOB_RETRY_S, type MemoryJobNext, MemoryJobSchedule } from "./memory-schedule.ts";
@@ -765,6 +777,46 @@ export class TiboAgent extends Agent<AgentEnv> {
         .get(this.name)
         .catch(() => null),
     });
+  }
+
+  memoryCheckout(input: MemoryCheckoutInput): MemoryCheckoutResult {
+    return checkoutMemoryStore({ store: this.memory, thread: this.thread, files: this.files }, input);
+  }
+
+  memoryFetchActive(ids: readonly string[], now = Date.now()): MemoryRow[] {
+    return this.memory.activeMemories(ids, now);
+  }
+
+  memoryCommit(leaseId: string, delta: MemoryCommitDelta): MemoryCommitResult {
+    const result = commitMemoryStore({ store: this.memory, files: this.files }, leaseId, delta);
+    if (result.ok) {
+      const memoriesChanged = result.upsertMemories.length;
+      const filesNoted = (delta.fileNotes ?? []).filter((entry) => !entry.skip && entry.result !== null).length;
+      const summariesWritten = (delta.summaries ?? []).length;
+      const detail = memoryRunDetail({
+        memories: memoriesChanged,
+        files: filesNoted,
+        summaries: summariesWritten,
+      });
+      if (detail) {
+        this.activity.record({
+          kind: "memory",
+          label: "Tidying up my memory",
+          detail,
+          status: "done",
+          now: delta.now,
+        });
+      }
+    }
+    return result;
+  }
+
+  memoryMarkEmbedded(input: MemoryMarkEmbeddedInput): void {
+    markMemoryStoreEmbedded(this.memory, input);
+  }
+
+  memoryReleaseLease(leaseId: string): boolean {
+    return releaseMemoryStoreLease(this.memory, leaseId);
   }
 
   private scheduleMemoryJobs(delaySeconds: number, reason: string) {
