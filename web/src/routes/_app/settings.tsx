@@ -629,7 +629,7 @@ function TiboMemories() {
           Tibo's Memory of You
         </h2>
         <p className="text-sm text-muted-foreground">
-          Things Tibo picked up from your chats. Delete any you'd rather it forgot.
+          Things Tibo picked up from your chats. Edit anything that's off, or delete what you'd rather it forgot.
         </p>
       </div>
       <TiboMemoryList labelledBy="tibo-memories" />
