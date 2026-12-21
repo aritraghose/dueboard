@@ -22,8 +22,10 @@ export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 // One entry per model: adding a model is one entry here (plus its family, if it starts one).
 // `api` says how `api/src/models.ts` reaches it, always through the stage's AI Gateway:
 // - "google": Gemini's native API through `createAI` (`agents/models/ai-sdk`) and `@ai-sdk/google`.
-// - "catalog": `env.AI.run(<model id>)` in the Responses format (Muse).
-// - "chat" / "responses": the gateway's provider-native OpenAI-format endpoint at `path`.
+// - "catalog": the model id (`requestModel`) through `createAI`, which runs it on `env.AI.run`:
+//   an AI Gateway catalog id (`<author>/<model>`, the gateway's spelling) or a Workers AI id (`@cf/…`).
+//   It answers in the chat-completions format, which takes images but no PDFs.
+// - "chat" / "responses": no longer used; kept only until `modelOptions` stops checking for them.
 
 export type ModelPurpose = "reply" | "memory" | "ask";
 // No `minimal`: the gateway refuses it on the OpenAI-format routes.
@@ -39,7 +41,7 @@ export interface AiModelInfo {
   readonly family: ModelFamily;
   /** The gateway provider the request goes to. */
   readonly provider: "google-ai-studio" | "anthropic" | "openai" | "meta" | "workers-ai";
-  /** The vendor's own spelling of the model id, sent in the request. */
+  /** The model id sent in the request: the vendor's spelling for Gemini, the catalog's otherwise. */
   readonly requestModel: string;
   readonly api: ModelApi;
   /** Whether PDFs go to the model as files; otherwise they go as their extracted text. */
@@ -69,24 +71,24 @@ export const AI_MODEL_INFO = {
     pdfs: true,
     effort: LOW,
   },
-  // Not tried yet (no credit): Anthropic's OpenAI-compatible chat endpoint, which takes no PDFs.
+  // Not tried yet (no credit).
   "anthropic/claude-opus-5.5": {
     label: "Claude Opus 5.5",
     family: "claude",
     provider: "anthropic",
-    requestModel: "claude-opus-5-5",
-    api: { kind: "chat", path: "anthropic/v1" },
+    requestModel: "anthropic/claude-opus-5.5",
+    api: { kind: "catalog" },
     pdfs: false,
     effort: LOW,
   },
-  // Not tried yet (no credit): OpenAI's own Responses endpoint.
+  // Not tried yet (no credit).
   "openai/gpt-5.5": {
     label: "GPT-5.5",
     family: "gpt",
     provider: "openai",
-    requestModel: "gpt-5.5",
-    api: { kind: "responses", path: "openai" },
-    pdfs: true,
+    requestModel: "openai/gpt-5.5",
+    api: { kind: "catalog" },
+    pdfs: false,
     effort: LOW,
   },
   "meta/muse-spark-1.3": {
@@ -95,7 +97,7 @@ export const AI_MODEL_INFO = {
     provider: "meta",
     requestModel: "meta/muse-spark-1.3",
     api: { kind: "catalog" },
-    pdfs: true,
+    pdfs: false,
     effort: LOW,
   },
   "@cf/thinkingmachines/inkling-2-small": {
@@ -103,7 +105,7 @@ export const AI_MODEL_INFO = {
     family: "thinking-machines",
     provider: "workers-ai",
     requestModel: "@cf/thinkingmachines/inkling-2-small",
-    api: { kind: "chat", path: "workers-ai/v1" },
+    api: { kind: "catalog" },
     pdfs: false,
     effort: LOW,
   },
