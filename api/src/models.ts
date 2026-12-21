@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import { createGoogle, type GoogleLanguageModelOptions } from "@ai-sdk/google";
-import type { OpenAILanguageModelChatOptions, OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
+import { createOpenAI, type OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
 import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 import { type CloudflareLanguageModelId, createAI } from "agents/models/ai-sdk";
 import type { LanguageModelUsage } from "ai";
@@ -26,21 +26,15 @@ export function modelOptions(
       } satisfies GoogleLanguageModelOptions,
     };
   }
-  if (api.kind !== "chat") {
+  if (api.kind === "openai") {
     const openai: OpenAIResponsesProviderOptions = {
-      forceReasoning: true,
-      systemMessageMode: "system",
       reasoningEffort: effort[purpose],
       reasoningSummary: summary ? "auto" : null,
     };
     return { openai };
   }
-  const openai: OpenAILanguageModelChatOptions = {
-    forceReasoning: true,
-    systemMessageMode: "system",
-    reasoningEffort: effort[purpose],
-  };
-  return { openai };
+  // A model id reads its effort from `createAI`'s `reasoningEffort`, set in `languageModel`.
+  return {};
 }
 
 export function logModelUsage(
@@ -79,6 +73,16 @@ export function languageModel(
     // `cf-aig-no-wholesale` makes a missing key an error instead of Unified Billing.
     const ai = createAI({ binding: env.AI, id: env.AI_GATEWAY_ID });
     return ai(createGoogle({ apiKey: "gateway" })(requestModel), {
+      byokAlias: "default",
+      metadata: { userId, purpose },
+      headers: { "cf-aig-no-wholesale": "true" },
+    });
+  }
+  if (api.kind === "openai") {
+    // OpenAI's own Responses API through the gateway's `openai` route, the stored key standing in
+    // for the placeholder one.
+    const ai = createAI({ binding: env.AI, id: env.AI_GATEWAY_ID });
+    return ai(createOpenAI({ apiKey: "gateway" }).responses(requestModel), {
       byokAlias: "default",
       metadata: { userId, purpose },
       headers: { "cf-aig-no-wholesale": "true" },

@@ -25,23 +25,19 @@ export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 // - "catalog": the model id (`requestModel`) through `createAI`, which runs it on `env.AI.run`:
 //   an AI Gateway catalog id (`<author>/<model>`, the gateway's spelling) or a Workers AI id (`@cf/…`).
 //   It answers in the chat-completions format, which takes images but no PDFs.
-// - "chat" / "responses": no longer used; kept only until `modelOptions` stops checking for them.
+// - "openai": OpenAI's own Responses API through `createAI` and `@ai-sdk/openai`.
 
 export type ModelPurpose = "reply" | "memory" | "ask";
-// No `minimal`: the gateway refuses it on the OpenAI-format routes.
 export type ReasoningEffort = "low" | "medium" | "high";
 
-export type ModelApi =
-  | { readonly kind: "google" }
-  | { readonly kind: "catalog" }
-  | { readonly kind: "chat" | "responses"; readonly path: string };
+export type ModelApi = { readonly kind: "google" } | { readonly kind: "openai" } | { readonly kind: "catalog" };
 
 export interface AiModelInfo {
   readonly label: string;
   readonly family: ModelFamily;
   /** The gateway provider the request goes to. */
   readonly provider: "google-ai-studio" | "anthropic" | "openai" | "meta" | "workers-ai";
-  /** The model id sent in the request: the vendor's spelling for Gemini, the catalog's otherwise. */
+  /** The model id sent: the vendor's spelling for a provider's own model, the catalog's for "catalog". */
   readonly requestModel: string;
   readonly api: ModelApi;
   /** Whether PDFs go to the model as files; otherwise they go as their extracted text. */
@@ -86,9 +82,9 @@ export const AI_MODEL_INFO = {
     label: "GPT-5.5",
     family: "gpt",
     provider: "openai",
-    requestModel: "openai/gpt-5.5",
-    api: { kind: "catalog" },
-    pdfs: false,
+    requestModel: "gpt-5.5",
+    api: { kind: "openai" },
+    pdfs: true,
     effort: LOW,
   },
   "meta/muse-spark-1.3": {
