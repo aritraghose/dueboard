@@ -1,9 +1,9 @@
 # Tibo memory system (v2 design)
 
-Step 9 design note for replacing Tibo's step 19 memory pipeline with a cheaper, safer, queue-backed system using `gemini-embedding-2`. Builds directly on [background-jobs.md](background-jobs.md) (`JobsQueue`, `memory.run`, `memory.migrate`) and respects the architecture in [architecture.md](architecture.md).
+Step 9 design note for replacing Tibo's step 19 memory pipeline with a cheaper, safer, queue-backed system using `gemini-embedding-2`. Builds directly on [background-jobs.md](background-jobs.md) (`JobsQueue`, `memory.run`) and respects the architecture in [architecture.md](architecture.md).
 
 **Non-negotiables:**
-- **Zero Neon wakes** from memory jobs, recall, edits, or migration (memory stays in `TiboAgent` DO SQLite + Cloudflare Vectorize).
+- **Zero Neon wakes** from memory jobs, recall, or edits (memory stays in `TiboAgent` DO SQLite + Cloudflare Vectorize).
 - **Zero DO GB-s during AI waits**: all LLM, R2 file-read, embedding, and Vectorize I/O moves off `TiboAgent` onto the stateless `JobsQueue` consumer.
 - **Zero new dependencies**: uses installed `agents` (`createAI`), `@ai-sdk/google`, `ai`, and `@alchemy.run/cloudflare`.
 
@@ -67,10 +67,10 @@ Keep the 5 user-facing kinds (`fact`, `preference`, `person`, `event`, `plan`) �
 
 Still exclude app-managed items (tasks, habits, goals, notes — Postgres is the source of truth), passing moods ("tired right now"), and Tibo's suggestions or jokes.
 
-**Importance (1–3) & higher bar:**
+**Importance (2–3) & higher bar:**
 - `3` (*core*): identity, home/work, close people, health/allergies, major milestones, and every explicit user `"remember that..."` (`source = 'explicit'`). Eligible for the always-included core profile slot.
 - `2` (*useful*): active plans, steady preferences, notable events, secondary people.
-- `1` (*minor*): **dropped from automatic extraction** (kept only in the schema enum for legacy rows until consolidated/pruned). Extraction uses a stricter bar: *"Would this still matter about the user 3 months from now?"* Short-lived color belongs in the `day` summary, not `memories`.
+- `1` (*minor*): **dropped** (removed from both automatic extraction and the v2 schema `CHECK (importance IN (2, 3))` after the fresh reset). Extraction uses a stricter bar: *"Would this still matter about the user 3 months from now?"* Short-lived color belongs in the `day` summary, not `memories`.
 
 #### `gemini-decision-1` gating (cost + anti-bloat)
 
@@ -82,19 +82,19 @@ Still exclude app-managed items (tasks, habits, goals, notes — Postgres is the
 
 *Keep `gemini-decision-1` off the hot chat-turn recall path* — Vectorize + `gemini-embedding-2` is already ~$0.002/user/mo and avoids adding latency before Tibo replies.
 
-#### Schema additions (DO SQLite `memories`)
+#### Schema (DO SQLite `memories`)
 
-Add columns via idempotent `ALTER TABLE` in `MemoryStore.migrate()`:
+Written directly in the v2 `CREATE TABLE` statements in `MemoryStore.migrate()` (the app was reset with no existing data, so no upgrade code or backfill is needed):
 
 ```sql
--- New columns on memories:
+-- New v2 columns on memories (importance CHECK IN (2, 3)):
 status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'expired')),
 source       TEXT NOT NULL DEFAULT 'auto'   CHECK (source IN ('auto', 'explicit', 'user_edit')),
 event_date   TEXT,     -- nullable YYYY-MM-DD in user's time zone
 expires_at   INTEGER   -- nullable UTC epoch ms; NULL = never expires
 ```
 
-Index `(status, expires_at, updated_at)` and backfill `status = 'superseded'` where `superseded_by IS NOT NULL`.
+Index `(status, expires_at, updated_at)`. `message_chunks` is removed completely, and `summaries` restricts `level` to `('day', 'month', 'year')` with `embedding_model` and `summaries_fts` + triggers.
 
 #### Deduplication, merging, contradictions, and consolidation
 
@@ -197,7 +197,6 @@ Because `message_chunks` are dropped, ≤40-memory users use 1 LLM call instead 
   - `CALLS_PER_RUN = 8` (down from `12`), `NOTES_PER_RUN = 4`, `PARALLEL_CALLS = 4`.
 - **Outer queue safety cap (`JobHandler.maxPerUserPerDay` in `JobScheduler`):**
   - `memory.run`: `24` slices/user/day (ample for active chat + catch-up; stops runaway loops).
-  - `memory.migrate`: `20` slices/user/day (separate counter — never starves live `memory.run`).
 
 ---
 
@@ -232,7 +231,7 @@ To preserve that cache hit rate:
 | Component | Decision | Why & how |
 |---|---|---|
 | **`summaries` ("The story so far")** | **Change (simplify)** | Keep narrative continuity across months/years, but **drop `week`** and stop nightly cascade rewrites. Keep 3 tiers: **`day`** (written once after a day ends, or mid-day past 80 messages), **`month`** (rolled weekly on Sundays while in-progress if ≥5 new days, and once on month close), and **`year`** (rolled on month close only, never nightly). In `storySection` (budget `1,200` tokens, down from `1,600`), show latest `year` (plus prior year if it fits), latest `month`, and the **last 3–5 `day` summaries** directly. Cuts summary LLM calls **~70%** (~1/active day instead of 4/active day) and stops nightly cache churn. |
-| **`message_chunks`** | **Drop** | Only used by `search_conversation`. Accounts for **~85–90% of all Vectorize vectors and embedding tokens** per user while duplicating `messages` (already indexed by zero-cost SQLite FTS5 `messages_fts`). Dropping chunks eliminates most embedding and Vectorize spend and avoids migrating legacy chat chunks in step 11. |
+| **`message_chunks`** | **Drop** | Only used by `search_conversation`. Accounts for **~85–90% of all Vectorize vectors and embedding tokens** per user while duplicating `messages` (already indexed by zero-cost SQLite FTS5 `messages_fts`). Dropped completely along with its table, jobs, and `search_conversation` usage. |
 | **`search_conversation` replacement** | **Hybrid FTS5 + memories + day summary vectors** | Combine three cheap, clean sources: (1) existing `messages_fts` (exact keywords + date range + `flagged` filter, $0), (2) new `summaries_fts` (FTS5 over `summaries.text`, $0), and (3) Vectorize query over `memories` (`m:<id>`) **plus 1 embedded vector per `day` summary** (`s:<YYYY-MM-DD>`, `type: "summary"`, `created_at` = start of day). Embedding day summaries adds only **1 vector/active day** (~95% fewer vectors than `message_chunks`) while preserving semantic search over past days ("when was I burnt out last spring?"). *(Open question #2 checks whether to include day summary vectors or keep Vectorize strictly memories-only.)* |
 
 ---
@@ -342,14 +341,14 @@ Enforce untrusted-input boundaries in **code** (`memory-rules.ts`, `TiboAgent.ts
   - Immediately embeds the edited text via `gemini-embedding-2` and upserts `m:<id>` into Vectorize (marking `embedding_model`); if the embed/upsert call fails, returns `200` anyway and enqueues a `memory.run` job so the edit is still saved and indexed cleanly.
   - UI adds an inline edit action beside Delete in `TiboMemoryList` with optimistic update and rollback.
 - **Deleting memories & scrubbing day summaries:**
-  - `DELETE /agents/tibo-agent/me/memories/:id` deletes vector `m:<id>` from Vectorize (both `MEMORY_V2` and `MEMORY_LEGACY` during step 11) and hard-deletes the SQLite row.
+  - `DELETE /agents/tibo-agent/me/memories/:id` deletes vector `m:<id>` from Vectorize (`MEMORY`) and hard-deletes the SQLite row.
   - **Day-summary scrubbing:** because `day` summaries are embedded into `TiboMemoryV2` (`s:<YYYY-MM-DD>`) and searchable by `search_conversation`, deleting or forgetting a memory must also remove it from affected `day` summaries so it cannot resurface via summary vectors or "The story so far":
     1. Before deleting the memory row, find affected `day` summary dates from the memory's `source_message_ids` timestamps plus a `summaries_fts` match on the memory's key terms (capped at e.g. 10 days).
     2. If any affected `day` summary exists, enqueue a `memory.run` job (`trigger: "forget"`, passing `{ scrubDays, forgottenText }` in the queue payload — never stored long-term in DO SQLite).
     3. In Phase 2 (stateless Queue Worker), make **one Flash-Lite call per affected day** to rewrite the `day` summary omitting any mention of the forgotten fact, commit the rewritten summary (updating `summaries` and `summaries_fts`, and marking its parent `month`/`year` rollup dirty if applicable), and **re-embed `s:<YYYY-MM-DD>`** into `TiboMemoryV2`.
 - **"Forget this" in chat:** keep the two-step `forget(refs?, about?)` tool, adding a SQLite `LIKE` fallback alongside Vectorize query on `about` so newly added or exact-name memories are always found even before Vectorize finishes indexing. Hard-deletes row + vector and triggers the same day-summary scrub above. Update `MEMORY_RULES` copy to: *"Forgetting removes the memory and scrubs it from summaries, not the original chat messages themselves."*
 - **Account deletion (`wipe()`):**
-  - `TiboAgent.wipe()` closes WebSockets, unregisters from `JobScheduler`, deletes **every** vector ID ever written (`memories` — including superseded/expired rows whose earlier delete may have failed — plus `summaries` day vectors and legacy `message_chunks` until removed) in batches of 500 across **both** `MEMORY_V2` and `MEMORY_LEGACY` during the migration window, deletes R2 files, cancels any remaining legacy alarms, and calls `this.destroy()`. Throws on failure so `JobsQueue` retries.
+  - `TiboAgent.wipe()` closes WebSockets, unregisters from `JobScheduler`, deletes **every** vector ID ever written (`memories` — including superseded/expired rows whose earlier delete may have failed — plus `summaries` day vectors) in batches of 500 from `MEMORY`, deletes R2 files, cancels any remaining alarms, and calls `this.destroy()`. Throws on failure so `JobsQueue` retries.
   - Because `memoryCommit` verifies the DO lease **before** Phase 4 Vectorize upserts, an in-flight `memory.run` concurrent with `wipe()` fails at commit and never writes orphan vectors after deletion.
 
 ---
@@ -358,35 +357,17 @@ Enforce untrusted-input boundaries in **code** (`memory-rules.ts`, `TiboAgent.ts
 
 **Zero Neon wakes added — and one existing fallback leak removed.**
 - All memory tables (`memories`, `summaries`, `memory_state`, `attachments`) live in `TiboAgent` DO SQLite; vectors live in Vectorize.
-- Both `memory.run` and `memory.migrate` handlers declare **`touchesNeon: false`**, which `dispatchJobBatch` (`api/src/jobs/dispatch.ts:294`) enforces at runtime by withholding `ctx.domain`.
+- The `memory.run` handler declares **`touchesNeon: false`**, which `dispatchJobBatch` (`api/src/jobs/dispatch.ts:294`) enforces at runtime by withholding `ctx.domain`.
 - Remove the legacy `tiboClient(env.DOMAIN).profile()` fallback from memory jobs (`TiboAgent.ts:794-804`): `time_zone` and `first_name` are already cached in `memory_state` on every interactive turn and proactive sync; if absent (e.g. dev seed), default to `"UTC"` / `"the user"` without touching Neon.
 
 ---
 
-## 3. Migration plan (step 11 — `memory.migrate`)
+## 3. Clean-slate reset (no migration needed)
 
-Zero-downtime, slice-based backfill from `TiboMemory` (1024d Qwen3) to `TiboMemoryV2` (768d `gemini-embedding-2`), with **0 Neon wakes per slice** and **0 DO GB-s during embedding waits**:
+The app was reset with zero existing user, chat, or memory data, and commit `f99782e` already removed Qwen3 and the legacy `TiboMemory` index, leaving `TiboMemoryV2` bound as `MEMORY` (768d `gemini-embedding-2`) as the sole Vectorize index.
 
-1. **Dual-index state during migration:**
-   - Track `vector_index_version` in each user's `memory_state` (`"v1"` default → `"v2"` once migrated; brand-new users with 0 memories start on `"v2"` immediately).
-   - **Reads (`recall`, `search_conversation`, `forget`):** route to `MEMORY_V2` (`gemini-embedding-2`) if `"v2"`, else `MEMORY_LEGACY` (Qwen3). Users with `activeCount <= INLINE_MEMORY_LIMIT` already skip Vectorize on turns.
-   - **Deletes & `wipe()`:** delete from **both** `MEMORY_V2` and `MEMORY_LEGACY` while `MEMORY_LEGACY` is bound.
-2. **Enqueuing the fleet:**
-   - During one scheduled 6h maintenance sweep (which already wakes Neon) or via an explicit dev/admin trigger, page user IDs from Postgres (`SELECT id FROM "user"`, 100/page) and enqueue `memory.migrate` with `{ targetModel: "gemini-embedding-2" }` and `idempotencyKey: "memory.migrate:gemini-embedding-2:<userId>"`.
-   - Also lazy self-heal: on `TiboAgent.onConnect` or `memory.run`, if `vector_index_version !== "v2"`, enqueue `memory.migrate` immediately.
-3. **Slice execution (`memory.migrate` handler, `touchesNeon: false`):**
-   - `agent.memoryMigrateCheckout({ targetModel, limit: 50 })`: sweeps expired memories, returns up to 50 active non-expired memories where `embedding_model != 'gemini-embedding-2'` (plus up to 50 `day` summaries if summary vectors are enabled).
-   - Queue Worker embeds the batch via `gemini-embedding-2` (≤100 texts in 1–2 `batchEmbedContents` calls, paced naturally by `JobsQueue` `maxConcurrency: 8`), upserts into `MEMORY_V2`.
-   - `agent.memoryMigrateCommit(ids, targetModel)`: marks `embedding_model = 'gemini-embedding-2'`. When 0 rows remain: sets `vector_index_version = "v2"`, clears legacy `message_chunks` rows for this user, and finishes. If more remain, returns `{ status: "more", delaySeconds: 10 }`.
-4. **What happens to summaries and chunks:**
-   - **Summaries:** kept intact in DO SQLite (0 LLM re-summarization calls). Existing `day` summaries are embedded into `MEMORY_V2` (`s:<day>`) during `memory.migrate` (if enabled); legacy `week` rows are ignored by `storySection` and pruned on cutover.
-   - **Chunks (`message_chunks`):** **not migrated** — cleared per user upon cutover to `"v2"`, saving ~90% of backfill tokens and Vectorize storage.
-5. **Caps & failure safety:**
-   - `memory.migrate` uses its own `maxPerUserPerDay = 20` slices (up to 1,000 items/user/day), independent of `DAILY_JOB_CAP` for `memory.run`.
-   - Transient `429`/`5xx` errors retry via `dispatchJobBatch` (`60s → 300s → 1200s`, DLQ after 5 attempts).
-6. **Removing the old index:**
-   - Confirm 0 users remain on `"v1"`, 0 unresolved `memory.migrate` items in `JobsDLQ`, and 7 days of clean `MEMORY_V2` logs.
-   - Ship a cleanup commit removing `MEMORY_LEGACY`, `TiboMemory` + its metadata indexes in `AgentWorker.ts` / `api/alchemy.run.ts`, the Qwen3 fallback in `embeddings.ts`, and `message_chunks` table cleanup. Confirm before deploying the Alchemy removal.
+- **Step 11 and `memory.migrate` are removed**: no `vector_index_version`, no dual-index routing, no `MEMORY_LEGACY` binding, no `ALTER TABLE` backfill, no `importance = 1` legacy rows, and no `message_chunks` table or jobs.
+- All new accounts start directly on schema v2 and the single 768d `MEMORY` index.
 
 ---
 
@@ -394,29 +375,29 @@ Zero-downtime, slice-based backfill from `TiboMemory` (1024d Qwen3) to `TiboMemo
 
 Split into four Claude Code sessions. Each session is self-contained, fits within the 7 GiB RAM rule (never run `tsc -b` or heavy builds while `alchemy dev` is running; run heavy checks one at a time), and uses one-line Conventional Commits under 72 chars.
 
-### Session 10a — `gemini-embedding-2` client, `TiboMemoryV2`, and live probes
+### Session 10a — `gemini-embedding-2` client, `TiboMemoryV2`, and live probes (done)
 
-1. `feat: add gemini-embedding-2 client via AI Gateway` — implement `embedDocuments` / `embedQuery` in `api/src/tibo/embeddings.ts` with `createAI(...).routed(createGoogle(...).embedding("gemini-embedding-2"), ...)` (or direct `env.AI.fetch` fallback if probe finds an issue), `768` dims, prompt task prefixes (`title: ... | text: ...`, `task: search result | query: ...`), batching ≤100, and legacy Qwen3 exports kept for dual-read migration.
-2. `feat: provision TiboMemoryV2 768-dim Vectorize index` — add `MemoryIndexV2` + metadata indexes in `AgentWorker.ts` and `api/alchemy.run.ts`; bind `MEMORY_V2` alongside `MEMORY`.
-3. `feat: add dev embed-probe and decision-image probe routes` — `POST .../dev/embed-probe` to verify `gemini-embedding-2` (single + batch, unit-norm, cosine ranking, BYOK `byok: "default"` / `wholesale: false`) and verify `{ type: "image", data, mime_type, resolution }` on `google/gemini-decision-1` through AI Gateway in `alchemy dev` before building 10b/10c.
+1. `feat: add gemini-embedding-2 client via AI Gateway` — implement `embedDocuments` / `embedQuery` in `api/src/tibo/embeddings.ts` with `createAI(...).routed(createGoogle(...).embedding("gemini-embedding-2"), ...)`, `768` dims, prompt task prefixes (`title: ... | text: ...`, `task: search result | query: ...`), and batching ≤100.
+2. `feat: provision TiboMemoryV2 768-dim Vectorize index` — add `MemoryIndexV2` + metadata indexes in `AgentWorker.ts` and `api/alchemy.run.ts`, later cleaned up in `f99782e` so `MEMORY` is the sole index and Qwen3 is removed.
+3. `feat: add dev embed-probe and decision-image probe routes` — `POST .../dev/embed-probe` and `POST .../dev/decision-image-probe` to verify `gemini-embedding-2` and image blocks on `google/gemini-decision-1` through AI Gateway in `alchemy dev`.
 
 **Tests:** unit tests in `api/src/tibo/embeddings.test.ts` (prefix formatting, batch chunking, dimension validation, gateway headers) + live `alchemy dev` probe before proceeding to 10b.
 
-### Session 10b — Schema v2, expiry/merge/safety rules, and recall/search
+### Session 10b — Schema v2, expiry/merge/safety rules, and recall/search (done)
 
-1. `feat: add memory status, source, expiry, and summaries FTS` — idempotent SQLite migrations in `api/src/tibo/memory.ts`, read-time expiry filter, `updateMemory`, `memoryCheckout` / `memoryCommit` / `memoryMarkEmbedded`, `summaries_fts` virtual table + triggers.
-2. `feat: add memory expiry, safety-strip, and anti-bloat rules` — pure rules in `api/src/tibo/memory-rules.ts` (`computeExpiry`, `<relayed_message>` stripping for extraction, `EXTRACT_USER_MESSAGES = 12` / 60-min settle, `ACTIVE_MEMORY_CAP = 250` + consolidation trigger, 3-tier `day`/`month`/`year` cadence dropping `week`, updated `DAILY_JOB_CAP` and `INLINE_MEMORY_LIMIT`).
-3. `fix: harden memory safety boundaries and dual-index recall` — fix `checkIncoming` → `files.skipNote()` on text-flagged messages, add image block support in `safety.ts`, add `remember` untrusted-turn guard, update `api/src/tibo/recall.ts` (`storySection` using recent days + month + year, `searchConversation` hybrid FTS5 + Vectorize, `forget` SQLite fallback, dual-index read routing by `vector_index_version`).
+1. `feat: add memory schema v2, summaries FTS, and lease checkout/commit` — direct v2 `CREATE TABLE` schema in `api/src/tibo/memory.ts` (dropping `message_chunks`, `week` summaries, and `importance = 1`), read-time expiry filter, `updateMemory`, `memoryCheckout` / `memoryCommit` / `memoryMarkEmbedded` / `memoryReleaseLease` with 10-minute lease, and `summaries_fts` + triggers.
+2. `feat: add memory expiry, relay-strip, consolidation, and cadence rules` — pure rules in `api/src/tibo/memory-rules.ts` (`computeExpiry`, `<relayed_message>` stripping for extraction, `EXTRACT_USER_MESSAGES = 12` / 60-min settle, `ACTIVE_MEMORY_CAP = 250` + consolidation trigger, `EXTRACT_GATE_THRESHOLD = 0.30`, 3-tier `day`/`month`/`year` cadence dropping `week`, updated `DAILY_JOB_CAP` and `INLINE_MEMORY_LIMIT = 20`).
+3. `fix: harden memory safety boundaries and update v2 recall` — fix `checkIncoming` → `files.skipNote()` for every file on a flagged message, send image blocks in `safety.ts` / `fileInput` with note-then-classify fallback, add `remember` untrusted-turn guard, update `api/src/tibo/recall.ts` (`storySection` using recent days + month + year, `searchConversation` hybrid FTS5 + Vectorize over memories and day summaries, `forget` SQLite `LIKE` fallback).
 
-**Tests:** `memory-rules.test.ts`, `memory.test.ts` (migrations, expiry, checkout/commit lease checks), `recall.test.ts` (inline + short-reply bypasses, cache-safe `turnSections` placement in `context.test.ts`, flagged-message attachment exclusion, `<relayed_message>` stripping).
+**Tests:** `memory-rules.test.ts`, `memory.test.ts` (schema v2, `summaries_fts`, expiry, checkout/commit lease checks), `safety.test.ts` (image blocks + note fallback), `recall.test.ts` (inline + short-reply bypasses, flagged-file exclusion, `<relayed_message>` stripping, `remember` guard, `forget` SQLite fallback), and `context.test.ts` (cache-safe `turnSections` placement).
 
-### Session 10c — Stateless `memory.run` and `memory.migrate` on `JobsQueue`
+### Session 10c — Stateless `memory.run` on `JobsQueue`
 
 1. `feat: add stateless memory pipeline with decision gate` — `api/src/tibo/memory-pipeline.ts` implementing the 3-phase checkout (10-min lease + `finally` release) → Queue Worker LLM/R2/embed → commit → Vectorize → markEmbedded flow, `gemini-decision-1` pre-extraction gate (`0.30` threshold + structured score logging) + image safety/memorability check (with note-then-classify fallback), structured `Output.object` extraction/merge (single-call for ≤40 memories, 2-step + last-10-SQLite-rows for >40), day-summary scrub + re-embed on `forget`/delete, periodic consolidation pass, and day-summary embedding.
-2. `feat: register memory.run and memory.migrate job handlers` — add both handlers to `api/src/jobs/handlers.ts` (`touchesNeon: false`, daily caps, `status: "more"` slicing, self-scheduled `daily` 24h delay, `trigger: "forget"` scrub payload) and extend `TiboJobTarget` + `api/src/agent.ts`.
-3. `refactor: move memory jobs to JobsQueue and remove alarms` — enqueue `memory.run` from `TiboAgent.exclusive()` and `forget`/`DELETE /memories/:id`, cancel legacy `runMemoryJobs` alarms once in `onStart()`, delete `api/src/tibo/memory-schedule.ts`, update `wipe()` to clear both indexes.
+2. `feat: register memory.run job handler` — add `memory.run` to `api/src/jobs/handlers.ts` (`touchesNeon: false`, daily caps, `status: "more"` slicing, self-scheduled `daily` 24h delay, `trigger: "forget"` scrub payload) and extend `TiboJobTarget` + `api/src/agent.ts`.
+3. `refactor: move memory jobs to JobsQueue and remove alarms` — enqueue `memory.run` from `TiboAgent.exclusive()` and `forget`/`DELETE /memories/:id`, cancel any leftover `runMemoryJobs` alarms once in `onStart()`, delete `api/src/tibo/memory-schedule.ts`, and remove the legacy `tiboClient.profile()` fallback.
 
-**Tests:** `memory-pipeline.test.ts` (decision-gate `< 0.30` skip vs pass + score logging, single-call merge, >40 reconcile, `forget` day-summary scrub + re-embed, consolidation pass, 10-min lease conflict & error release, wipe-during-flight leaves 0 orphan vectors, budget caps), `jobs.test.ts` (`touchesNeon: false` runtime guard, `status: "more"` slicing, `memory.migrate` cutover), plus `alchemy dev` end-to-end turn → queue → extract → recall → forget-scrub verification.
+**Tests:** `memory-pipeline.test.ts` (decision-gate `< 0.30` skip vs pass + score logging, single-call merge, >40 reconcile, `forget` day-summary scrub + re-embed, consolidation pass, 10-min lease conflict & error release, wipe-during-flight leaves 0 orphan vectors, budget caps), `jobs.test.ts` (`touchesNeon: false` runtime guard, `status: "more"` slicing), plus `alchemy dev` end-to-end turn → queue → extract → recall → forget-scrub verification.
 
 ### Session 10d — Memory editing UI and docs
 
