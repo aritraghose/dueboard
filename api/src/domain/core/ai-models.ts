@@ -25,12 +25,13 @@ export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 // - "catalog": the model id (`requestModel`) through `createAI`, which runs it on `env.AI.run`:
 //   an AI Gateway catalog id (`<author>/<model>`, the gateway's spelling) or a Workers AI id (`@cf/…`).
 //   It answers in the chat-completions format, which takes images but no PDFs.
+// - "anthropic": Anthropic's own Messages API through `createAI` and `@ai-sdk/anthropic`.
 // - "openai": OpenAI's own Responses API through `createAI` and `@ai-sdk/openai`.
 
 export type ModelPurpose = "reply" | "memory" | "ask";
 export type ReasoningEffort = "low" | "medium" | "high";
 
-export type ModelApi = { readonly kind: "google" } | { readonly kind: "openai" } | { readonly kind: "catalog" };
+export type ModelApi = { readonly kind: "google" | "anthropic" | "openai" | "catalog" };
 
 export interface AiModelInfo {
   readonly label: string;
@@ -72,9 +73,9 @@ export const AI_MODEL_INFO = {
     label: "Claude Opus 5.5",
     family: "claude",
     provider: "anthropic",
-    requestModel: "anthropic/claude-opus-5.5",
-    api: { kind: "catalog" },
-    pdfs: false,
+    requestModel: "claude-opus-5-5",
+    api: { kind: "anthropic" },
+    pdfs: true,
     effort: LOW,
   },
   // Not tried yet (no credit).

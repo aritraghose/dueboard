@@ -1,5 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { type AnthropicLanguageModelOptions, createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogle, type GoogleLanguageModelOptions } from "@ai-sdk/google";
 import { createOpenAI, type OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
 import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
@@ -24,6 +25,14 @@ export function modelOptions(
       google: {
         thinkingConfig: { thinkingLevel: effort[purpose], includeThoughts: summary },
       } satisfies GoogleLanguageModelOptions,
+    };
+  }
+  if (api.kind === "anthropic") {
+    return {
+      anthropic: {
+        thinking: { type: "adaptive", display: summary ? "summarized" : "omitted" },
+        effort: effort[purpose],
+      } satisfies AnthropicLanguageModelOptions,
     };
   }
   if (api.kind === "openai") {
@@ -73,6 +82,15 @@ export function languageModel(
     // `cf-aig-no-wholesale` makes a missing key an error instead of Unified Billing.
     const ai = createAI({ binding: env.AI, id: env.AI_GATEWAY_ID });
     return ai(createGoogle({ apiKey: "gateway" })(requestModel), {
+      byokAlias: "default",
+      metadata: { userId, purpose },
+      headers: { "cf-aig-no-wholesale": "true" },
+    });
+  }
+  if (api.kind === "anthropic") {
+    // Anthropic's own Messages API through the gateway's `anthropic` route.
+    const ai = createAI({ binding: env.AI, id: env.AI_GATEWAY_ID });
+    return ai(createAnthropic({ apiKey: "gateway" })(requestModel), {
       byokAlias: "default",
       metadata: { userId, purpose },
       headers: { "cf-aig-no-wholesale": "true" },

@@ -17,6 +17,7 @@
       "web"
     ],
     "catalog": {
+      "@ai-sdk/anthropic": "^4.0.125",
       "@ai-sdk/google": "^4.0.145",
       "@ai-sdk/openai": "^4.0.140",
       "@ai-sdk/provider": "^4.0.43",
