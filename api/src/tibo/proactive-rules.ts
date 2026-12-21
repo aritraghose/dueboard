@@ -2,13 +2,13 @@ import { TIBO_DEADLINE_NUDGE_TIME } from "../domain/tibo/tibo-constants.ts";
 import type { TiboProactiveSettings } from "../domain-client.ts";
 import type { ContextSection } from "./context.ts";
 import { addDays, dayIn, instantIn } from "./dates.ts";
-import type { ScheduleHost } from "./memory-schedule.ts";
+import type { AlarmScheduleHost } from "./memory-rules.ts";
 import type { DayJson } from "./views.ts";
 
 export const LEGACY_PROACTIVE_CALLBACKS = new Set(["proactiveFire", "replanProactive"]);
 
 export async function cancelLegacyProactiveAlarms(
-  host: Pick<ScheduleHost, "listSchedules" | "cancelSchedule">,
+  host: AlarmScheduleHost,
   state: { readonly get: () => string | null; readonly set: (value: string) => void },
 ): Promise<number> {
   if (state.get() === "1") return 0;

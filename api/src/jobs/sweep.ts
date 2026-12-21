@@ -1,7 +1,13 @@
 import type { DomainBinding, TiboEventJson } from "../domain-client.ts";
 import { DORMANT_MS } from "../tibo/proactive-rules.ts";
 import { type BgLogSink, consoleLogSink, logBgSweep } from "./log.ts";
-import { type ClaimTickResult, type ProactiveSchedulerRpc, proactiveCheckInIdempotencyKey } from "./scheduler-rules.ts";
+import {
+  type ClaimTickResult,
+  type DueMemoryRun,
+  memoryRunDailyIdempotencyKey,
+  type ProactiveSchedulerRpc,
+  proactiveCheckInIdempotencyKey,
+} from "./scheduler-rules.ts";
 import { createJobEnvelope, type JobEnvelope } from "./types.ts";
 
 const LAST_ACTIVE_BATCH_MAX = 200;
@@ -10,6 +16,7 @@ export interface SchedulerRpc extends ProactiveSchedulerRpc {
   claimTick(scheduledTimeMs: number): ClaimTickResult | Promise<ClaimTickResult>;
   releaseMaintenance(bucketKey: string): void | Promise<void>;
   releaseProactive(bucketKey: string): void | Promise<void>;
+  releaseMemory?(bucketKey: string, due?: readonly DueMemoryRun[]): void | Promise<void>;
 }
 
 export interface SweepDeps {
@@ -37,21 +44,61 @@ export async function runScheduledSweep(scheduledTimeMs: number, deps: SweepDeps
   const plan = await deps.scheduler.claimTick(scheduledTimeMs);
 
   // Off the 6-hour maintenance boundaries (and with no due proactive users),
-  // return immediately without calling DomainWorker or waking Neon.
+  // never call DomainWorker or wake Neon. Still enqueue any daily memory.run jobs (0 Neon).
   if (!plan.shouldWakeNeon) {
+    if (plan.dueMemory.length === 0) {
+      logBgSweep(
+        {
+          neonWoke: false,
+          enqueued: 0,
+          durationMs: Math.max(0, now() - startedAt),
+          bucket: plan.bucket.key,
+        },
+        sink,
+      );
+      return {
+        bucket: plan.bucket.key,
+        neonWoke: false,
+        enqueued: 0,
+      };
+    }
+
+    const enqueuedAt = now();
+    const memoryJobs: JobEnvelope[] = plan.dueMemory.map((due) =>
+      createJobEnvelope({
+        type: "memory.run",
+        userId: due.userId,
+        payload: { trigger: "daily" },
+        idempotencyKey: memoryRunDailyIdempotencyKey(due.userId, due.day),
+        enqueuedAt,
+      }),
+    );
+
+    let enqueued = 0;
+    let error: string | undefined;
+    try {
+      await deps.enqueueBatch(memoryJobs);
+      enqueued = memoryJobs.length;
+    } catch (err) {
+      await deps.scheduler.releaseMemory?.(plan.bucket.key, plan.dueMemory);
+      error = `enqueueBatch: ${errorText(err)}`;
+    }
+
     logBgSweep(
       {
         neonWoke: false,
-        enqueued: 0,
+        enqueued,
         durationMs: Math.max(0, now() - startedAt),
         bucket: plan.bucket.key,
+        ...(error ? { error } : {}),
       },
       sink,
     );
     return {
       bucket: plan.bucket.key,
       neonWoke: false,
-      enqueued: 0,
+      enqueued,
+      ...(error ? { error } : {}),
     };
   }
 
@@ -178,6 +225,21 @@ export async function runScheduledSweep(scheduledTimeMs: number, deps: SweepDeps
     }
   }
 
+  if (plan.dueMemory.length > 0) {
+    const enqueuedAt = now();
+    for (const due of plan.dueMemory) {
+      jobs.push(
+        createJobEnvelope({
+          type: "memory.run",
+          userId: due.userId,
+          payload: { trigger: "daily" },
+          idempotencyKey: memoryRunDailyIdempotencyKey(due.userId, due.day),
+          enqueuedAt,
+        }),
+      );
+    }
+  }
+
   let enqueued = 0;
   if (jobs.length > 0) {
     try {
@@ -186,6 +248,9 @@ export async function runScheduledSweep(scheduledTimeMs: number, deps: SweepDeps
     } catch (error) {
       if (plan.dueProactive.length > 0) {
         await deps.scheduler.releaseProactive(plan.bucket.key);
+      }
+      if (plan.dueMemory.length > 0) {
+        await deps.scheduler.releaseMemory?.(plan.bucket.key, plan.dueMemory);
       }
       errors.push(`enqueueBatch: ${errorText(error)}`);
     }

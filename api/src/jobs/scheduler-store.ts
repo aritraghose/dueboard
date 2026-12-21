@@ -1,10 +1,15 @@
+import { FALLBACK_TIME_ZONE, isValidTimeZone } from "../domain/core/dates.ts";
+import { dayIn } from "../tibo/dates.ts";
 import { DORMANT_MS } from "../tibo/proactive-rules.ts";
 import { type DailyCapStore, type IdempotencyStore, utcDayOf } from "./dispatch.ts";
 import {
   type ClaimTickResult,
+  type DueMemoryRun,
   type DueProactiveSlot,
   decideTick,
+  dueMemoryRunForUser,
   dueSlotsForUser,
+  type MemoryUserRegistration,
   type ProactiveUserRegistration,
   tickBucketAt,
 } from "./scheduler-rules.ts";
@@ -42,10 +47,19 @@ CREATE TABLE IF NOT EXISTS proactive_users (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS proactive_users_active_idx ON proactive_users (last_active_at);
+CREATE TABLE IF NOT EXISTS memory_users (
+  user_id TEXT PRIMARY KEY,
+  time_zone TEXT NOT NULL,
+  needs_daily INTEGER NOT NULL DEFAULT 0,
+  next_expiry_at INTEGER,
+  last_daily_day TEXT,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 const STATE_LAST_MAINTENANCE = "last_maintenance_bucket";
 const STATE_LAST_PROACTIVE = "last_proactive_bucket";
+const STATE_LAST_MEMORY = "last_memory_bucket";
 const STATE_LAST_TICK_BUCKET = "last_tick_bucket";
 const STATE_LAST_TICK_AT = "last_tick_at";
 
@@ -65,9 +79,29 @@ export interface SqlStorageLike {
 export interface SchedulerStatus {
   readonly lastMaintenanceBucket: string | null;
   readonly lastProactiveBucket: string | null;
+  readonly lastMemoryBucket: string | null;
   readonly lastTickBucket: string | null;
   readonly lastTickAt: number | null;
   readonly registeredProactiveUsers: number;
+  readonly registeredMemoryUsers: number;
+}
+
+type MemoryUserRow = {
+  user_id: string;
+  time_zone: string;
+  needs_daily: number;
+  next_expiry_at: number | null;
+  last_daily_day: string | null;
+};
+
+function toMemoryUser(row: MemoryUserRow): MemoryUserRegistration & { readonly lastDailyDay: string | null } {
+  return {
+    userId: row.user_id,
+    timeZone: row.time_zone,
+    needsDaily: row.needs_daily === 1,
+    nextExpiryAt: row.next_expiry_at,
+    lastDailyDay: row.last_daily_day,
+  };
 }
 
 type ProactiveUserRow = {
@@ -150,10 +184,58 @@ export class JobSchedulerStore {
       .map(toProactiveUser);
   }
 
+  registerMemoryUser(user: MemoryUserRegistration, nowMs: number = Date.now()): void {
+    if (!user.needsDaily && user.nextExpiryAt === null) {
+      this.unregisterMemoryUser(user.userId);
+      return;
+    }
+    const timeZone = isValidTimeZone(user.timeZone) ? user.timeZone : FALLBACK_TIME_ZONE;
+    const initialDay = dayIn(timeZone, new Date(nowMs));
+    this.sql.exec(
+      `INSERT INTO memory_users (user_id, time_zone, needs_daily, next_expiry_at, last_daily_day, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id) DO UPDATE SET
+         time_zone = excluded.time_zone,
+         needs_daily = excluded.needs_daily,
+         next_expiry_at = excluded.next_expiry_at,
+         updated_at = excluded.updated_at`,
+      user.userId,
+      timeZone,
+      user.needsDaily ? 1 : 0,
+      user.nextExpiryAt,
+      initialDay,
+      nowMs,
+    );
+  }
+
+  unregisterMemoryUser(userId: string): void {
+    this.sql.exec("DELETE FROM memory_users WHERE user_id = ?", userId);
+  }
+
+  getMemoryUser(userId: string): (MemoryUserRegistration & { readonly lastDailyDay: string | null }) | null {
+    const rows = this.sql
+      .exec<MemoryUserRow>(
+        "SELECT user_id, time_zone, needs_daily, next_expiry_at, last_daily_day FROM memory_users WHERE user_id = ?",
+        userId,
+      )
+      .toArray();
+    return rows[0] ? toMemoryUser(rows[0]) : null;
+  }
+
+  listMemoryUsers(): (MemoryUserRegistration & { readonly lastDailyDay: string | null })[] {
+    return this.sql
+      .exec<MemoryUserRow>(
+        "SELECT user_id, time_zone, needs_daily, next_expiry_at, last_daily_day FROM memory_users ORDER BY user_id ASC",
+      )
+      .toArray()
+      .map(toMemoryUser);
+  }
+
   claimTick(scheduledTimeMs: number, nowMs: number = scheduledTimeMs): ClaimTickResult {
     const bucket = tickBucketAt(scheduledTimeMs);
     const lastMaintenanceBucket = this.getState(STATE_LAST_MAINTENANCE);
     const lastProactiveBucket = this.getState(STATE_LAST_PROACTIVE);
+    const lastMemoryBucket = this.getState(STATE_LAST_MEMORY);
     const activeCutoff = bucket.epochMs - DORMANT_MS;
 
     const dueProactive: DueProactiveSlot[] = [];
@@ -169,6 +251,23 @@ export class JobSchedulerStore {
         .toArray();
       for (const row of activeUsers) {
         dueProactive.push(...dueSlotsForUser(toProactiveUser(row), bucket));
+      }
+    }
+
+    const dueMemory: DueMemoryRun[] = [];
+    if (lastMemoryBucket !== bucket.key) {
+      const candidates = this.sql
+        .exec<MemoryUserRow>(
+          `SELECT user_id, time_zone, needs_daily, next_expiry_at, last_daily_day
+           FROM memory_users
+           WHERE needs_daily = 1 OR (next_expiry_at IS NOT NULL AND next_expiry_at <= ?)
+           ORDER BY user_id ASC`,
+          bucket.epochMs,
+        )
+        .toArray();
+      for (const row of candidates) {
+        const due = dueMemoryRunForUser(toMemoryUser(row), bucket);
+        if (due) dueMemory.push(due);
       }
     }
 
@@ -200,11 +299,24 @@ export class JobSchedulerStore {
       this.setState(STATE_LAST_PROACTIVE, bucket.key);
     }
 
+    if (dueMemory.length > 0) {
+      this.setState(STATE_LAST_MEMORY, bucket.key);
+      for (const due of dueMemory) {
+        this.sql.exec(
+          "UPDATE memory_users SET last_daily_day = ?, needs_daily = 0, updated_at = ? WHERE user_id = ?",
+          due.day,
+          nowMs,
+          due.userId,
+        );
+      }
+    }
+
     return {
       ...plan,
       dueProactiveCount: dueProactive.length,
       dueProactive,
       staleProactiveUserIds,
+      dueMemory,
     };
   }
 
@@ -217,6 +329,19 @@ export class JobSchedulerStore {
   releaseProactive(bucketKey: string): void {
     if (this.getState(STATE_LAST_PROACTIVE) === bucketKey) {
       this.sql.exec("DELETE FROM scheduler_state WHERE key = ?", STATE_LAST_PROACTIVE);
+    }
+  }
+
+  releaseMemory(bucketKey: string, due: readonly DueMemoryRun[] = []): void {
+    if (this.getState(STATE_LAST_MEMORY) === bucketKey) {
+      this.sql.exec("DELETE FROM scheduler_state WHERE key = ?", STATE_LAST_MEMORY);
+      for (const entry of due) {
+        this.sql.exec(
+          "UPDATE memory_users SET last_daily_day = NULL, needs_daily = 1 WHERE user_id = ? AND last_daily_day = ?",
+          entry.userId,
+          entry.day,
+        );
+      }
     }
   }
 
@@ -270,12 +395,15 @@ export class JobSchedulerStore {
     const lastTickAtRaw = this.getState(STATE_LAST_TICK_AT);
     const lastTickAt = lastTickAtRaw ? Number(lastTickAtRaw) : null;
     const countRows = this.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM proactive_users").toArray();
+    const memoryRows = this.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM memory_users").toArray();
     return {
       lastMaintenanceBucket: this.getState(STATE_LAST_MAINTENANCE),
       lastProactiveBucket: this.getState(STATE_LAST_PROACTIVE),
+      lastMemoryBucket: this.getState(STATE_LAST_MEMORY),
       lastTickBucket: this.getState(STATE_LAST_TICK_BUCKET),
       lastTickAt: lastTickAt !== null && Number.isFinite(lastTickAt) ? lastTickAt : null,
       registeredProactiveUsers: countRows[0]?.count ?? 0,
+      registeredMemoryUsers: memoryRows[0]?.count ?? 0,
     };
   }
 

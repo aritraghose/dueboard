@@ -15,8 +15,14 @@ import { TURN_FILE_MAX_BYTES } from "./attachment-rules.ts";
 import type { ContextSection } from "./context.ts";
 import { addDays, dayIn, startOfDayIn } from "./dates.ts";
 import { embedDocuments, embedQuery } from "./embeddings.ts";
-import { type MemoryRow, type MemoryStore, memoryVectorId, parseVectorId } from "./memory.ts";
-import { type MemoryEnv, memoryVector } from "./memory-jobs.ts";
+import {
+  type MemoryEnv,
+  type MemoryRow,
+  type MemoryStore,
+  memoryVector,
+  memoryVectorId,
+  parseVectorId,
+} from "./memory.ts";
 import {
   computeExpiry,
   estimateTokens,

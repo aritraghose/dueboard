@@ -17,7 +17,7 @@ import {
 } from "../domain-client.ts";
 import { JOB_SCHEDULER_NAME, type JobScheduler } from "../jobs/JobScheduler.ts";
 import { proactiveRegistrationOf } from "../jobs/scheduler-rules.ts";
-import type { JobPayloads, ProactiveCheckInJobResult } from "../jobs/types.ts";
+import { createJobEnvelope, type JobPayloads, type ProactiveCheckInJobResult } from "../jobs/types.ts";
 import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
 import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
@@ -44,7 +44,7 @@ import {
   type TurnContext,
   withFiles,
 } from "./context.ts";
-import { addDays, dayIn, startOfDayIn } from "./dates.ts";
+import { dayIn } from "./dates.ts";
 import { devSeedThread } from "./dev-seed.ts";
 import {
   IMAGE_REFUSAL_TEXT,
@@ -61,15 +61,20 @@ import {
   type MemoryCheckoutResult,
   type MemoryCommitDelta,
   type MemoryCommitResult,
+  type MemoryJobTrigger,
   type MemoryMarkEmbeddedInput,
   type MemoryRow,
   MemoryStore,
   memoryMarkEmbedded as markMemoryStoreEmbedded,
   memoryReleaseLease as releaseMemoryStoreLease,
 } from "./memory.ts";
-import { type JobContext, MemoryJobs } from "./memory-jobs.ts";
-import { DAILY_JOB_CAP, DEV_DAILY_JOB_CAP, estimateTokens, nextTurnMemoryJob, SETTLE_MS } from "./memory-rules.ts";
-import { MEMORY_JOB_RETRY_S, type MemoryJobNext, MemoryJobSchedule } from "./memory-schedule.ts";
+import {
+  cancelLegacyMemoryAlarms,
+  estimateTokens,
+  needsConsolidation,
+  nextTurnMemoryJob,
+  shouldEnqueueMemoryRun,
+} from "./memory-rules.ts";
 import { PERSONA } from "./persona.ts";
 import { type CheckInOutcome, ProactiveStore } from "./proactive.ts";
 import {
@@ -165,8 +170,6 @@ const FRAME_WINDOW_MS = 10_000;
 const MAX_CLIENT_ID_LENGTH = 64;
 
 const MEMORY_JOB_DELAY_S = 60;
-const MEMORY_JOB_CONTINUE_S = 5;
-const DAY_END_GRACE_MS = 5 * 60_000;
 
 const RELAY_TURN_WINDOW = 12;
 const RELAY_TURN_RETRY_S = 10;
@@ -193,8 +196,6 @@ export class TiboAgent extends Agent<AgentEnv> {
   private attachmentStore: AttachmentStore | undefined;
   private activityStore: ActivityLog | undefined;
   private frameCounts = new Map<string, { windowStart: number; count: number }>();
-  private readonly memoryJobs = new MemoryJobSchedule(this, { continueSeconds: MEMORY_JOB_CONTINUE_S });
-  private readonly freshMemories: JobContext["fresh"] = [];
   private running = false;
   private owed = false;
 
@@ -286,8 +287,11 @@ export class TiboAgent extends Agent<AgentEnv> {
     void this.files
       .pruneOrphans(Date.now())
       .catch((error: unknown) => console.error("Pruning unsent files failed", error));
-    // Older builds could stack many memory-job alarms; keep only the earliest.
-    await this.memoryJobs.dedupe().catch((error: unknown) => console.error("Tidying memory-job alarms failed", error));
+    // Cancel leftover runMemoryJobs DO alarms once now that memory runs live on JobsQueue.
+    await cancelLegacyMemoryAlarms(this, {
+      get: () => this.memory.get("memory_alarms_migrated"),
+      set: (value) => this.memory.set("memory_alarms_migrated", value),
+    }).catch((error: unknown) => console.error("Cancelling legacy memory alarms failed", error));
     // Cancel leftover per-user proactive alarms once now that check-ins run on JobScheduler.
     await cancelLegacyProactiveAlarms(this, {
       get: () => this.proactive.get("proactive_alarms_migrated"),
@@ -420,7 +424,10 @@ export class TiboAgent extends Agent<AgentEnv> {
     for (const connection of this.getConnections()) connection.close(4000, "Account deleted");
     await this.jobScheduler()
       .unregisterProactiveUser(this.name)
-      .catch((error: unknown) => console.error("Unregistering wiped user failed", error));
+      .catch((error: unknown) => console.error("Unregistering wiped proactive user failed", error));
+    await this.jobScheduler()
+      .unregisterMemoryUser(this.name)
+      .catch((error: unknown) => console.error("Unregistering wiped memory user failed", error));
     await this.deleteAllVectors();
     await this.files.deleteAll();
     await this.destroy();
@@ -535,7 +542,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           ...(message.role === "tibo" ? { turnId: message.turnId, meta: { model: modelForFamily(null) } } : {}),
         });
       }
-      await this.scheduleMemoryJobs(1, "dev");
+      await this.enqueueMemoryRun(1, "manual");
       return Response.json({ inserted: seeded.length });
     }
     if (action === "model-probe" && request.method === "POST") return this.devModelProbe(request);
@@ -560,7 +567,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       return Response.json(result);
     }
     if (action === "memory-jobs" && request.method === "POST") {
-      await this.scheduleMemoryJobs(1, "dev");
+      await this.enqueueMemoryRun(0, "manual");
       return Response.json({ scheduled: true });
     }
     if (action === "memory" && request.method === "GET") {
@@ -571,7 +578,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       return Response.json({
         stats: this.memory.stats(),
         vectorsInIndex: index ? { count: index.vectorCount, processedUpTo: index.processedUpToDatetime } : null,
-        running: this.memoryJobs.running,
+        running: this.memory.hasActiveLease(),
         summaries: (["year", "month", "day"] as const).map((level) => ({
           level,
           latest: this.memory.latestSummaries(level, 50).map(({ periodStart, text }) => ({ periodStart, text })),
@@ -807,6 +814,9 @@ export class TiboAgent extends Agent<AgentEnv> {
           now: delta.now,
         });
       }
+      void this.syncMemorySchedule().catch((error: unknown) =>
+        console.error("Syncing memory daily schedule after commit failed", error),
+      );
     }
     return result;
   }
@@ -819,94 +829,59 @@ export class TiboAgent extends Agent<AgentEnv> {
     return releaseMemoryStoreLease(this.memory, leaseId);
   }
 
-  private scheduleMemoryJobs(delaySeconds: number, reason: string) {
-    return this.memoryJobs.request(delaySeconds, reason);
-  }
+  private async enqueueMemoryRun(
+    delaySeconds: number,
+    trigger: MemoryJobTrigger,
+    extra?: { readonly scrubDays?: readonly string[]; readonly forgottenText?: string },
+  ): Promise<boolean> {
+    const now = Date.now();
+    const existingDueAt = this.memory.getNumber("next_job_due_at");
+    const decision = shouldEnqueueMemoryRun({ now, delaySeconds, existingDueAt, trigger });
+    if (!decision.enqueue) return false;
 
-  async runMemoryJobs(_payload?: { reason: string }) {
-    const run = await this.memoryJobs.start(() => this.memoryJobRun());
-    if (run) {
-      void this.keepAliveWhile(() =>
-        run.finished.catch((error: unknown) => console.error("Scheduling memory jobs failed", this.name, error)),
-      );
-    }
-  }
-
-  private async memoryJobRun(): Promise<MemoryJobNext> {
-    let memoryAct: Activity | undefined;
-    let memoryStep: Activity | undefined;
+    const coalesced = trigger !== "forget" && trigger !== "manual";
+    const clampedDelay = Math.min(86_400, Math.max(0, Math.ceil(delaySeconds)));
+    const jobId = crypto.randomUUID();
+    const job = createJobEnvelope({
+      id: jobId,
+      type: "memory.run",
+      userId: this.name,
+      payload: {
+        trigger,
+        ...(extra?.scrubDays && extra.scrubDays.length > 0 ? { scrubDays: [...extra.scrubDays] } : {}),
+        ...(extra?.forgottenText ? { forgottenText: extra.forgottenText } : {}),
+      },
+      idempotencyKey: `memory.run:${this.name}:${trigger}:${jobId}`,
+      enqueuedAt: now,
+    });
+    if (coalesced) this.memory.set("next_job_due_at", decision.nextDueAt);
     try {
-      let timeZone = this.memory.get("time_zone");
-      let firstName = this.memory.get("first_name");
-      if (!timeZone || !firstName) {
-        const profile = await tiboClient(this.env.DOMAIN)
-          .profile(this.name)
-          .catch(() => null);
-        if (profile) {
-          timeZone = profile.timeZone;
-          firstName = profile.firstName;
-          this.memory.set("time_zone", timeZone);
-          this.memory.set("first_name", firstName);
-        }
-      }
-      timeZone ??= "UTC";
-      firstName ??= "the user";
-      const now = new Date();
-      const before = this.memory.stats();
-      const progress = (label: string) => {
-        memoryAct ??= this.activity.start({ kind: "memory", label: "Tidying up my memory" });
-        memoryStep?.end();
-        memoryStep = memoryAct.step("step", label);
-      };
-      const outcome = await new MemoryJobs({
-        env: this.env,
-        userId: this.name,
-        store: this.memory,
-        thread: this.thread,
-        files: this.files,
-        timeZone,
-        firstName,
-        now,
-        cap: this.dev ? DEV_DAILY_JOB_CAP : DAILY_JOB_CAP,
-        fresh: this.freshMemories,
-        log: this.dev ? (...args) => console.log("Tibo memory job:", ...args) : () => {},
-        progress,
-      }).run();
-      memoryStep?.end();
-      if (memoryAct) {
-        const after = this.memory.stats();
-        const summaries = (stats: typeof after) => Object.values(stats.summaries).reduce((sum, n) => sum + n, 0);
-        memoryAct.end(
-          "done",
-          memoryRunDetail({
-            memories: Math.max(after.memories - before.memories, 0),
-            files: outcome.filesNoted,
-            summaries: Math.max(summaries(after) - summaries(before), 0),
-          }) ?? "Nothing new to keep",
-        );
-      }
-      if (this.dev) console.log("Tibo memory job", this.name, outcome, this.memory.stats());
-
-      // One follow-up at most; a later chat turn can still pull it earlier.
-      const tomorrow = startOfDayIn(timeZone, addDays(dayIn(timeZone, now), 1)) + DAY_END_GRACE_MS;
-      if (outcome.outOfBudget) return { delaySeconds: (tomorrow - Date.now()) / 1000, reason: "budget" };
-      if (outcome.more || this.memoryJobs.owed) return { delaySeconds: MEMORY_JOB_CONTINUE_S, reason: "continue" };
-      if (this.thread.countAfter(this.memory.getNumber("summarized_seq")) > 0) {
-        const last = this.thread.latest(1).messages[0];
-        const settle = (last?.createdAt ?? Date.now()) + SETTLE_MS + 60_000;
-        const unread = this.memory.getNumber("extracted_seq");
-        // The settle run schedules dayEnd itself if summaries are still owed.
-        if (settle > Date.now() && this.thread.countAfter(unread) > 0) {
-          return { delaySeconds: (settle - Date.now()) / 1000, reason: "settle" };
-        }
-        return { delaySeconds: (tomorrow - Date.now()) / 1000, reason: "dayEnd" };
-      }
-      return null;
+      await this.env.JOBS_QUEUE.send(job, clampedDelay > 0 ? { delaySeconds: clampedDelay } : undefined);
+      return true;
     } catch (error) {
-      console.error("Tibo memory job failed", this.name, error);
-      memoryAct?.end("failed");
-      return { delaySeconds: MEMORY_JOB_RETRY_S, reason: "retry" };
+      if (coalesced && this.memory.getNumber("next_job_due_at") === decision.nextDueAt) {
+        if (existingDueAt > 0) this.memory.set("next_job_due_at", existingDueAt);
+        else this.memory.deleteState("next_job_due_at");
+      }
+      throw error;
     }
+  }
+
+  private async syncMemorySchedule(now = Date.now()): Promise<void> {
+    const timeZone = this.memory.get("time_zone") ?? "UTC";
+    const lastConsolidatedRaw = this.memory.get("last_consolidated_at");
+    const lastConsolidatedAt = lastConsolidatedRaw === null ? null : Number(lastConsolidatedRaw);
+    const needsDaily =
+      this.thread.countAfter(this.memory.getNumber("summarized_seq")) > 0 ||
+      this.memory.dirtyRollups().size > 0 ||
+      needsConsolidation({ activeCount: this.memory.countActive(now), lastConsolidatedAt, now });
+    const nextExpiryAt = this.memory.nextExpiryAt();
+    await this.jobScheduler().registerMemoryUser({
+      userId: this.name,
+      timeZone,
+      needsDaily,
+      nextExpiryAt,
+    });
   }
 
   private async syncProactiveFromCache(now = Date.now()) {
@@ -1250,9 +1225,10 @@ export class TiboAgent extends Agent<AgentEnv> {
     return result;
   }
 
-  private scheduleAfterTurn() {
+  private async scheduleAfterTurn() {
+    const now = Date.now();
     const timeZone = this.memory.get("time_zone") ?? "UTC";
-    const today = dayIn(timeZone, new Date());
+    const today = dayIn(timeZone, new Date(now));
     const firstUnsummarized = this.thread.after(this.memory.getNumber("summarized_seq"), 1)[0];
     const next = nextTurnMemoryJob(
       {
@@ -1266,8 +1242,10 @@ export class TiboAgent extends Agent<AgentEnv> {
       },
       MEMORY_JOB_DELAY_S,
     );
-    if (!next) return Promise.resolve();
-    return this.scheduleMemoryJobs(next.delaySeconds, next.reason);
+    await Promise.all([
+      next ? this.enqueueMemoryRun(next.delaySeconds, next.reason === "settle" ? "idle" : "turn") : Promise.resolve(),
+      this.syncMemorySchedule(now),
+    ]);
   }
 
   private async turn() {

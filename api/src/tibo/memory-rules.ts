@@ -26,6 +26,55 @@ export const CONSOLIDATION_INTERVAL_MS = 30 * 24 * 60 * 60_000;
 export const CONSOLIDATION_PRUNE_THRESHOLD = 0.35;
 export const MEMORY_RUN_DAILY_CAP = 24;
 export const MEMORY_JOB_CONTINUE_DELAY_S = 10;
+export const PENDING_RUN_STALE_MS = 2 * 60_000;
+export const LEGACY_MEMORY_CALLBACK = "runMemoryJobs";
+
+export interface AlarmScheduleHost {
+  listSchedules(): Promise<readonly { readonly id: string; readonly callback: string }[]>;
+  cancelSchedule(id: string): Promise<unknown>;
+}
+
+/** Cancels any leftover runMemoryJobs DO alarms once now that memory runs live on JobsQueue. */
+export async function cancelLegacyMemoryAlarms(
+  host: AlarmScheduleHost,
+  state: { readonly get: () => string | null; readonly set: (value: string) => void },
+): Promise<number> {
+  if (state.get() === "1") return 0;
+  let cancelled = 0;
+  for (const schedule of await host.listSchedules()) {
+    if (schedule.callback === LEGACY_MEMORY_CALLBACK) {
+      await host.cancelSchedule(schedule.id);
+      cancelled += 1;
+    }
+  }
+  state.set("1");
+  return cancelled;
+}
+
+/**
+ * Keeps at most one pending memory.run per Tibo by coalescing against `next_job_due_at`.
+ * An earlier trigger pulls the run forward; an equal or later trigger is skipped.
+ * Forget scrubs and manual dev triggers always enqueue so their payload is never dropped.
+ */
+export function shouldEnqueueMemoryRun(input: {
+  readonly now: number;
+  readonly delaySeconds: number;
+  readonly existingDueAt: number;
+  readonly trigger: "turn" | "idle" | "daily" | "continue" | "forget" | "manual";
+}): { readonly enqueue: true; readonly nextDueAt: number } | { readonly enqueue: false } {
+  const targetDueAt = input.now + Math.max(0, Math.ceil(input.delaySeconds)) * 1000;
+  if (input.trigger === "forget" || input.trigger === "manual") {
+    return { enqueue: true, nextDueAt: targetDueAt };
+  }
+  if (
+    input.existingDueAt > 0 &&
+    input.existingDueAt >= input.now - PENDING_RUN_STALE_MS &&
+    input.existingDueAt <= targetDueAt
+  ) {
+    return { enqueue: false };
+  }
+  return { enqueue: true, nextDueAt: targetDueAt };
+}
 
 export const MONTH_ROLLUP_MIN_NEW_DAYS = 5;
 export const STORY_DAY_SUMMARIES = 5;

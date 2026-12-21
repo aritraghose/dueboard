@@ -1,6 +1,6 @@
 import { FALLBACK_TIME_ZONE, isValidTimeZone } from "../domain/core/dates.ts";
 import type { TiboProactiveSettings } from "../domain-client.ts";
-import { dayIn, instantIn } from "../tibo/dates.ts";
+import { dayIn, instantIn, startOfDayIn } from "../tibo/dates.ts";
 import { DORMANT_MS, type ProactiveKind, slotTime } from "../tibo/proactive-rules.ts";
 
 export const BUCKET_MS = 30 * 60_000;
@@ -41,6 +41,23 @@ export interface ProactiveSchedulerRpc {
   touchProactiveUser(userId: string, lastActiveAt: number): void | Promise<void>;
 }
 
+export interface MemoryUserRegistration {
+  readonly userId: string;
+  readonly timeZone: string;
+  readonly needsDaily: boolean;
+  readonly nextExpiryAt: number | null;
+}
+
+export interface MemorySchedulerRpc {
+  registerMemoryUser(user: MemoryUserRegistration): void | Promise<void>;
+  unregisterMemoryUser(userId: string): void | Promise<void>;
+}
+
+export interface DueMemoryRun {
+  readonly userId: string;
+  readonly day: string;
+}
+
 export interface DueProactiveSlot {
   readonly userId: string;
   readonly kind: ProactiveKind;
@@ -52,6 +69,7 @@ export interface ClaimTickResult extends TickPlan {
   readonly dueProactiveCount: number;
   readonly dueProactive: readonly DueProactiveSlot[];
   readonly staleProactiveUserIds: readonly string[];
+  readonly dueMemory: readonly DueMemoryRun[];
 }
 
 export type ProactiveRegistrationDecision =
@@ -149,4 +167,27 @@ export function dueSlotsForUser(user: ProactiveUserRegistration, bucket: TickBuc
 
 export function proactiveCheckInIdempotencyKey(userId: string, kind: ProactiveKind, day: string): string {
   return `proactive.checkin:${userId}:${kind}:${day}`;
+}
+
+/**
+ * Decides whether a registered user needs a daily `memory.run` on this 30-minute tick
+ * (for past-day summaries, consolidation, or sweeping expired plans/events).
+ * Pure DO SQLite — never wakes Neon, and dormant users with no pending work return null.
+ */
+export function dueMemoryRunForUser(
+  user: MemoryUserRegistration & { readonly lastDailyDay: string | null },
+  bucket: TickBucket,
+): DueMemoryRun | null {
+  const timeZone = isValidTimeZone(user.timeZone) ? user.timeZone : FALLBACK_TIME_ZONE;
+  const localDay = dayIn(timeZone, new Date(bucket.epochMs));
+  if (user.lastDailyDay === localDay) return null;
+  const hasDueExpiry = user.nextExpiryAt !== null && user.nextExpiryAt <= bucket.epochMs;
+  if (!user.needsDaily && !hasDueExpiry) return null;
+  const midnight = startOfDayIn(timeZone, localDay);
+  if (bucket.epochMs < midnight) return null;
+  return { userId: user.userId, day: localDay };
+}
+
+export function memoryRunDailyIdempotencyKey(userId: string, day: string): string {
+  return `memory.run:${userId}:daily:${day}`;
 }

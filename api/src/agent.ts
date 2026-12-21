@@ -89,8 +89,12 @@ async function handleDevRoute(request: Request, env: AgentEnv): Promise<Response
   const url = new URL(request.url);
   if (url.pathname === "/dev/scheduler" && request.method === "GET") {
     const scheduler = getJobScheduler(env);
-    const [status, users] = await Promise.all([scheduler.getStatus(), scheduler.listProactiveUsers()]);
-    return Response.json({ status, users });
+    const [status, users, memoryUsers] = await Promise.all([
+      scheduler.getStatus(),
+      scheduler.listProactiveUsers(),
+      scheduler.listMemoryUsers(),
+    ]);
+    return Response.json({ status, users, memoryUsers });
   }
   if (url.pathname === "/dev/sweep" && request.method === "POST") {
     const rawAt = url.searchParams.get("at");

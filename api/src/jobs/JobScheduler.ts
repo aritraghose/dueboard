@@ -2,7 +2,12 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { AgentEnv } from "../AgentWorker.ts";
-import type { ClaimTickResult, ProactiveUserRegistration } from "./scheduler-rules.ts";
+import type {
+  ClaimTickResult,
+  DueMemoryRun,
+  MemoryUserRegistration,
+  ProactiveUserRegistration,
+} from "./scheduler-rules.ts";
 import { JobSchedulerStore, type SchedulerStatus } from "./scheduler-store.ts";
 import type { JobType } from "./types.ts";
 
@@ -29,6 +34,10 @@ export class JobScheduler extends DurableObject<AgentEnv> {
     this.store.releaseProactive(bucketKey);
   }
 
+  releaseMemory(bucketKey: string, due: readonly DueMemoryRun[] = []): void {
+    this.store.releaseMemory(bucketKey, due);
+  }
+
   registerProactiveUser(user: ProactiveUserRegistration): void {
     this.store.registerProactiveUser(user, Date.now());
   }
@@ -47,6 +56,22 @@ export class JobScheduler extends DurableObject<AgentEnv> {
 
   listProactiveUsers(): ProactiveUserRegistration[] {
     return this.store.listProactiveUsers();
+  }
+
+  registerMemoryUser(user: MemoryUserRegistration): void {
+    this.store.registerMemoryUser(user, Date.now());
+  }
+
+  unregisterMemoryUser(userId: string): void {
+    this.store.unregisterMemoryUser(userId);
+  }
+
+  getMemoryUser(userId: string) {
+    return this.store.getMemoryUser(userId);
+  }
+
+  listMemoryUsers() {
+    return this.store.listMemoryUsers();
   }
 
   getDailyCapCount(userId: string, jobType: JobType, day: string): number {

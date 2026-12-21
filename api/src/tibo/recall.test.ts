@@ -2,8 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { DecisionBlock, DecisionRunner } from "../safety.ts";
 import { EMBEDDING_DIMENSIONS } from "./embeddings.ts";
-import { MemoryStore, memoryVectorId, summaryVectorId } from "./memory.ts";
-import type { MemoryEnv } from "./memory-jobs.ts";
+import { type MemoryEnv, MemoryStore, memoryVectorId, summaryVectorId } from "./memory.ts";
 import {
   estimateTokens,
   extractionTranscriptLine,
