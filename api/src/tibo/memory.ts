@@ -3,7 +3,7 @@
 import type { AttachmentStore, StoredAttachment } from "./attachments.ts";
 import { dayIn } from "./dates.ts";
 import { EMBEDDING_MODEL } from "./embeddings.ts";
-import { EXTRACT_MAX, type SummaryLevel } from "./memory-rules.ts";
+import { EXTRACT_MAX, INLINE_RECONCILE_LIMIT, NOTES_PER_RUN, type SummaryLevel } from "./memory-rules.ts";
 import type { TiboMemory, TiboMemoryKind, TiboMessage } from "./protocol.ts";
 import type { Thread } from "./thread.ts";
 
@@ -62,9 +62,7 @@ export type MemorySource = (typeof MEMORY_SOURCES)[number];
 /** Single 10-minute lease held by an in-flight background memory run. */
 export const JOB_LEASE_MS = 10 * 60_000;
 
-const CHECKOUT_INLINE_LIMIT = 40;
 const CHECKOUT_RECENT_LIMIT = 10;
-const CHECKOUT_PENDING_FILES = 4;
 
 export interface MemoryRow extends TiboMemory {
   readonly importance: number;
@@ -824,7 +822,7 @@ export function memoryCheckout(
   const budget = store.budgetRemaining(today, input.cap);
 
   // Defense in depth: never let files on flagged messages enter noting or extraction.
-  const rawPending = files.pendingNotes(CHECKOUT_PENDING_FILES * 2);
+  const rawPending = files.pendingNotes(NOTES_PER_RUN * 2);
   const pendingFiles: (StoredAttachment & { readonly messageId: string; readonly messageBody: string })[] = [];
   for (const stored of rawPending) {
     const message = thread.get(stored.messageId);
@@ -832,7 +830,7 @@ export function memoryCheckout(
       files.skipNote(stored.attachment.id);
       continue;
     }
-    if (pendingFiles.length < CHECKOUT_PENDING_FILES) {
+    if (pendingFiles.length < NOTES_PER_RUN) {
       pendingFiles.push({ ...stored, messageBody: message.body.trim() });
     }
   }
@@ -854,7 +852,8 @@ export function memoryCheckout(
   const dirtyRollups = [...store.dirtyRollups()].sort();
 
   const activeCount = store.countActive(input.now);
-  const activeMemories = activeCount <= CHECKOUT_INLINE_LIMIT ? store.listActive(CHECKOUT_INLINE_LIMIT, input.now) : [];
+  const activeMemories =
+    activeCount <= INLINE_RECONCILE_LIMIT ? store.listActive(INLINE_RECONCILE_LIMIT, input.now) : [];
   const recentMemories = store.recentActive(CHECKOUT_RECENT_LIMIT, input.now);
   const unembeddedMemories = store.memoriesToEmbed(50, input.now);
   const unembeddedSummaries = store.summariesToEmbed(50);

@@ -52,7 +52,7 @@ export class MemoryRefs {
   }
 }
 
-const STORY_SHARE: Record<SummaryLevel, number> = { year: 420, month: 380, week: 300, day: 300 };
+const STORY_SHARE: Record<SummaryLevel, number> = { year: 340, month: 300, day: 150 };
 
 export const storySection = (store: MemoryStore, today: string): ContextSection | null => {
   const latest = (level: SummaryLevel) => store.latestSummaries(level, level === "year" ? 2 : 1);
@@ -60,7 +60,7 @@ export const storySection = (store: MemoryStore, today: string): ContextSection 
   const parts = [
     ...(lastYear ? [{ level: "year" as const, summary: lastYear, optional: true }] : []),
     ...(thisYear ? [{ level: "year" as const, summary: thisYear, optional: false }] : []),
-    ...(["month", "week", "day"] as const).flatMap((level) =>
+    ...(["month", "day"] as const).flatMap((level) =>
       latest(level).map((summary) => ({ level, summary, optional: false })),
     ),
   ];

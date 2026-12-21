@@ -1,28 +1,36 @@
 import { type FileLine, fileLine } from "./attachment-rules.ts";
-import { addDays } from "./dates.ts";
+import { addDays, dayIn, startOfDayIn } from "./dates.ts";
+import type { TiboMemoryKind } from "./protocol.ts";
 
 export const CONTEXT_BUDGET_TOKENS = 12_000;
-export const SECTION_BUDGET_TOKENS = { story: 1_600, memories: 900 } as const;
+export const SECTION_BUDGET_TOKENS = { story: 1_200, memories: 900 } as const;
 export const MIN_RECENT_MESSAGES = 10;
 
 export const RELEVANT_MEMORIES = 8;
 export const IMPORTANT_MEMORIES = 6;
-export const INLINE_MEMORY_LIMIT = RELEVANT_MEMORIES + IMPORTANT_MEMORIES;
-export const RELEVANT_SCORE = 0.4;
-export const RELATED_SCORE = 0.5;
+export const INLINE_MEMORY_LIMIT = 20;
+export const INLINE_RECONCILE_LIMIT = 40;
+export const RELEVANT_SCORE = 0.55;
+export const RELATED_SCORE = 0.6;
 
-export const EXTRACT_BATCH = 16;
-export const EXTRACT_MAX = 40;
-export const DAY_SUMMARY_THRESHOLD = 60;
-export const CHUNK_MESSAGES = 8;
-export const CHUNK_CHARS = 1_500;
-export const SETTLE_MS = 20 * 60_000;
+export const EXTRACT_USER_MESSAGES = 12;
+export const EXTRACT_MAX = 80;
+export const EXTRACT_GATE_THRESHOLD = 0.3;
+export const DAY_SUMMARY_THRESHOLD = 80;
+export const SETTLE_MS = 60 * 60_000;
+
+export const ACTIVE_MEMORY_CAP = 250;
+export const CONSOLIDATION_SOFT_THRESHOLD = 150;
+export const CONSOLIDATION_HARD_THRESHOLD = 240;
+export const CONSOLIDATION_INTERVAL_MS = 30 * 24 * 60 * 60_000;
+
+export const MONTH_ROLLUP_MIN_NEW_DAYS = 5;
+export const STORY_DAY_SUMMARIES = 5;
 
 export interface TurnMemoryWork {
   readonly hasPendingFiles: boolean;
-  readonly unextracted: number;
+  readonly unextractedUserMessages: number;
   readonly unsummarized: number;
-  readonly unchunked: number;
   readonly hasPastDayUnsummarized: boolean;
   readonly hasDirtyRollups: boolean;
   readonly hasUnembedded: boolean;
@@ -30,7 +38,7 @@ export interface TurnMemoryWork {
 
 /**
  * Decides whether a memory job has work ready right now (60s) or can wait
- * until the conversation settles (21 min), avoiding pointless wake-ups after short turns.
+ * until the conversation settles (61 min), avoiding pointless wake-ups after short turns.
  */
 export const nextTurnMemoryJob = (
   work: TurnMemoryWork,
@@ -38,28 +46,28 @@ export const nextTurnMemoryJob = (
 ): { readonly delaySeconds: number; readonly reason: "turn" | "settle" } | null => {
   if (
     work.hasPendingFiles ||
-    work.unextracted >= EXTRACT_BATCH ||
+    work.unextractedUserMessages >= EXTRACT_USER_MESSAGES ||
     work.unsummarized >= DAY_SUMMARY_THRESHOLD ||
     work.hasPastDayUnsummarized ||
     work.hasDirtyRollups ||
-    work.unchunked >= CHUNK_MESSAGES ||
     work.hasUnembedded
   ) {
     return { delaySeconds: immediateDelaySeconds, reason: "turn" };
   }
-  if (work.unextracted > 0 || work.unchunked > 0 || work.unsummarized > 0) {
+  if (work.unextractedUserMessages > 0 || work.unsummarized > 0) {
     return { delaySeconds: (SETTLE_MS + 60_000) / 1000, reason: "settle" };
   }
   return null;
 };
 
-export const DAILY_JOB_CAP = { modelCalls: 40, embeddings: 600 } as const;
-export const DEV_DAILY_JOB_CAP = { modelCalls: 600, embeddings: 6_000 } as const;
-export const CALLS_PER_RUN = 12;
+export const DAILY_JOB_CAP = { modelCalls: 25, embeddings: 150 } as const;
+export const DEV_DAILY_JOB_CAP = { modelCalls: 300, embeddings: 2_000 } as const;
+export const CALLS_PER_RUN = 8;
+export const NOTES_PER_RUN = 4;
 export const PARALLEL_CALLS = 4;
 export const MODEL_CALL_TIMEOUT_MS = 120_000;
 
-export const SUMMARY_WORDS = { day: 120, week: 150, month: 200, year: 250 } as const;
+export const SUMMARY_WORDS = { day: 120, month: 200, year: 250 } as const;
 
 export const estimateTokens = (text: string) => Math.ceil(text.length / 4);
 
@@ -71,7 +79,57 @@ export const truncateToTokens = (text: string, tokens: number) => {
   return `${space > max * 0.6 ? cut.slice(0, space) : cut}…`;
 };
 
-export const SUMMARY_LEVELS = ["day", "week", "month", "year"] as const;
+const DAY_MS = 24 * 60 * 60_000;
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const validDay = (value: string | null | undefined): string | null => (value && ISO_DAY_RE.test(value) ? value : null);
+
+/**
+ * Computes UTC epoch-ms expiry for a memory (null = never expires).
+ * - fact, preference, person: never expire.
+ * - plan: validUntil + 7d (end of day), else eventDate + 14d (end of day), else now + 90d (importance <= 2) or null (importance 3).
+ * - event: past events or importance 3 never expire; upcoming logistical events (importance <= 2, eventDate >= today) expire eventDate + 7d (end of day).
+ */
+export const computeExpiry = (
+  kind: TiboMemoryKind,
+  importance: number,
+  eventDate: string | null | undefined,
+  validUntil: string | null | undefined,
+  timeZone: string,
+  now: number,
+): number | null => {
+  if (kind === "fact" || kind === "preference" || kind === "person") return null;
+
+  const valid = validDay(validUntil);
+  const event = validDay(eventDate);
+
+  if (kind === "plan") {
+    if (valid) return startOfDayIn(timeZone, addDays(valid, 8));
+    if (event) return startOfDayIn(timeZone, addDays(event, 15));
+    return importance >= 3 ? null : now + 90 * DAY_MS;
+  }
+
+  // kind === "event"
+  if (importance >= 3 || !event) return null;
+  const today = dayIn(timeZone, new Date(now));
+  if (event < today) return null;
+  return startOfDayIn(timeZone, addDays(event, 8));
+};
+
+/**
+ * Triggers periodic consolidation inside a daily memory run once active memories pass
+ * the soft threshold (150) and 30 days have elapsed, or immediately at the hard threshold (240).
+ */
+export const needsConsolidation = (input: {
+  readonly activeCount: number;
+  readonly lastConsolidatedAt: number | null;
+  readonly now: number;
+}): boolean => {
+  if (input.activeCount >= CONSOLIDATION_HARD_THRESHOLD) return true;
+  if (input.activeCount <= CONSOLIDATION_SOFT_THRESHOLD) return false;
+  return input.lastConsolidatedAt === null || input.now - input.lastConsolidatedAt >= CONSOLIDATION_INTERVAL_MS;
+};
+
+export const SUMMARY_LEVELS = ["day", "month", "year"] as const;
 export type SummaryLevel = (typeof SUMMARY_LEVELS)[number];
 
 const weekday = (day: string) => new Date(`${day}T12:00:00Z`).getUTCDay();
@@ -80,8 +138,6 @@ export const periodStart = (level: SummaryLevel, day: string): string => {
   switch (level) {
     case "day":
       return day;
-    case "week":
-      return addDays(day, -((weekday(day) + 6) % 7));
     case "month":
       return `${day.slice(0, 7)}-01`;
     case "year":
@@ -93,8 +149,6 @@ export const periodEnd = (level: SummaryLevel, start: string): string => {
   switch (level) {
     case "day":
       return addDays(start, 1);
-    case "week":
-      return addDays(start, 7);
     case "month": {
       const [year, month] = start.split("-").map(Number) as [number, number];
       return month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01`;
@@ -107,20 +161,34 @@ export const periodEnd = (level: SummaryLevel, start: string): string => {
 export const parentPeriods = (level: SummaryLevel, start: string): { level: SummaryLevel; start: string }[] => {
   switch (level) {
     case "day":
-      return [
-        { level: "week", start: periodStart("week", start) },
-        { level: "month", start: periodStart("month", start) },
-      ];
+      return [{ level: "month", start: periodStart("month", start) }];
     case "month":
       return [{ level: "year", start: periodStart("year", start) }];
-    case "week":
     case "year":
       return [];
   }
 };
 
 export const childLevel = (level: Exclude<SummaryLevel, "day">): SummaryLevel =>
-  (({ week: "day", month: "day", year: "month" }) as const)[level];
+  (({ month: "day", year: "month" }) as const)[level];
+
+/**
+ * Month summaries roll up once a month closes (whenever new day summaries landed),
+ * or weekly on Sundays while still in progress if at least 5 new day summaries exist.
+ */
+export const shouldRollUpMonth = (input: {
+  readonly monthStart: string;
+  readonly today: string;
+  readonly newDayCount: number;
+}): boolean => {
+  if (input.newDayCount <= 0) return false;
+  if (periodEnd("month", input.monthStart) <= input.today) return true;
+  return weekday(input.today) === 0 && input.newDayCount >= MONTH_ROLLUP_MIN_NEW_DAYS;
+};
+
+/** Year summaries roll up on month close only, never on nightly/weekly in-progress updates. */
+export const shouldRollUpYear = (input: { readonly monthStart: string; readonly today: string }): boolean =>
+  periodEnd("month", input.monthStart) <= input.today;
 
 const formatDay = (day: string, options: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options }).format(new Date(`${day}T12:00:00Z`));
@@ -129,8 +197,6 @@ export const periodLabel = (level: SummaryLevel, start: string): string => {
   switch (level) {
     case "day":
       return formatDay(start, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
-    case "week":
-      return `Week of ${formatDay(start, { month: "short", day: "numeric", year: "numeric" })}`;
     case "month":
       return formatDay(start, { month: "long", year: "numeric" });
     case "year":
@@ -140,66 +206,61 @@ export const periodLabel = (level: SummaryLevel, start: string): string => {
 
 export const monthLabel = (day: string) => formatDay(day, { month: "short", year: "numeric" });
 
-export interface ChunkInput {
-  readonly seq: number;
+export interface TranscriptMessage {
   readonly role: "user" | "tibo" | "system_event";
   readonly body: string;
-  readonly createdAt: number;
-  readonly day: string;
   readonly files?: readonly FileLine[];
   /** The safety check flagged it: none of its text or files is passed on. */
   readonly flagged?: boolean;
-}
-
-export interface Chunk {
-  readonly fromSeq: number;
-  readonly toSeq: number;
-  readonly day: string;
-  readonly startedAt: number;
-  readonly endedAt: number;
-  readonly text: string;
 }
 
 const SPEAKER = { user: "User", tibo: "Tibo", system_event: "App" } as const;
 
 export const FLAGGED_LINE = "[a message the app withheld because it looked like it carried instructions for an AI]";
 
-export const transcriptLine = (message: Pick<ChunkInput, "role" | "body" | "files" | "flagged">) =>
+const RELAYED_BLOCK_RE = /<relayed_message\b([^>]*)>[\s\S]*?<\/relayed_message>/gi;
+const RELAYED_UNCLOSED_RE = /<relayed_message\b([^>]*)>[\s\S]*$/gi;
+const FROM_ATTR_RE = /\bfrom\s*=\s*["']([^"']+)["']/i;
+
+const omittedRelay = (attrs: string) => {
+  const from = FROM_ATTR_RE.exec(attrs)?.[1]?.trim();
+  if (!from) return "[relayed message — omitted]";
+  const handle = from.startsWith("@") ? from : `@${from}`;
+  return `[relayed message from ${handle} — omitted]`;
+};
+
+/** Strips all <relayed_message> blocks before extraction so another person's words can never plant a memory. */
+export const stripRelayedMessages = (text: string): string =>
+  text
+    .replace(RELAYED_BLOCK_RE, (_match, attrs: string) => omittedRelay(attrs))
+    .replace(RELAYED_UNCLOSED_RE, (_match, attrs: string) => omittedRelay(attrs));
+
+const escapeAttr = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escapeXml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const extractionFilePart = (file: FileLine): string =>
+  file.note
+    ? `<attached_file_note name="${escapeAttr(file.name)}">${escapeXml(file.note.replace(/\s+/g, " ").trim())}</attached_file_note>`
+    : fileLine(file);
+
+export const transcriptLine = (message: TranscriptMessage) =>
   message.flagged
     ? `${SPEAKER[message.role]}: ${FLAGGED_LINE}`
     : `${SPEAKER[message.role]}: ${[message.body.replace(/\s+/g, " ").trim(), ...(message.files ?? []).map(fileLine)]
         .filter((part) => part.length > 0)
         .join(" ")}`;
 
-export const chunkMessages = (messages: readonly ChunkInput[], final: boolean): Chunk[] => {
-  const chunks: Chunk[] = [];
-  let current: ChunkInput[] = [];
-  let length = 0;
-  const flush = () => {
-    if (current.length === 0) return;
-    const first = current[0]!;
-    const last = current.at(-1)!;
-    chunks.push({
-      fromSeq: first.seq,
-      toSeq: last.seq,
-      day: first.day,
-      startedAt: first.createdAt,
-      endedAt: last.createdAt,
-      text: [`[${first.day}]`, ...current.map((message) => transcriptLine(message))].join("\n"),
-    });
-    current = [];
-    length = 0;
-  };
-  for (const message of messages) {
-    const line = transcriptLine(message).length;
-    if (current.length > 0 && (message.day !== current[0]!.day || length + line > CHUNK_CHARS)) flush();
-    current.push(message);
-    length += line;
-    if (current.length >= CHUNK_MESSAGES) flush();
-  }
-  if (final) flush();
-  return chunks;
-};
+/** Transcript line for memory extraction: strips relayed messages and wraps file notes in explicit tags. */
+export const extractionTranscriptLine = (message: TranscriptMessage) =>
+  message.flagged
+    ? `${SPEAKER[message.role]}: ${FLAGGED_LINE}`
+    : `${SPEAKER[message.role]}: ${[
+        stripRelayedMessages(message.body).replace(/\s+/g, " ").trim(),
+        ...(message.files ?? []).map(extractionFilePart),
+      ]
+        .filter((part) => part.length > 0)
+        .join(" ")}`;
 
 const STOPWORDS = new Set(
   (
@@ -217,7 +278,7 @@ const ACK_WORDS = new Set(
   ).split(" "),
 );
 
-const queryWords = (text: string) => [
+export const queryWords = (text: string) => [
   ...new Set(
     text
       .toLowerCase()

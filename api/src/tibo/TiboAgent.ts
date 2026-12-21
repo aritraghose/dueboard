@@ -567,7 +567,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         stats: this.memory.stats(),
         vectorsInIndex: index ? { count: index.vectorCount, processedUpTo: index.processedUpToDatetime } : null,
         running: this.memoryJobs.running,
-        summaries: (["year", "month", "week", "day"] as const).map((level) => ({
+        summaries: (["year", "month", "day"] as const).map((level) => ({
           level,
           latest: this.memory.latestSummaries(level, 50).map(({ periodStart, text }) => ({ periodStart, text })),
         })),
@@ -1212,9 +1212,8 @@ export class TiboAgent extends Agent<AgentEnv> {
     const next = nextTurnMemoryJob(
       {
         hasPendingFiles: this.files.pendingNotes(1).length > 0,
-        unextracted: this.thread.countAfter(this.memory.getNumber("extracted_seq")),
+        unextractedUserMessages: this.thread.countUserAfter(this.memory.getNumber("extracted_seq")),
         unsummarized: this.thread.countAfter(this.memory.getNumber("summarized_seq")),
-        unchunked: 0,
         hasPastDayUnsummarized:
           firstUnsummarized !== undefined && dayIn(timeZone, new Date(firstUnsummarized.createdAt)) < today,
         hasDirtyRollups: this.memory.dirtyRollups().size > 0,
