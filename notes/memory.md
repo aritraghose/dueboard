@@ -400,13 +400,12 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
 3. `feat: scrub summaries on forget and clear all memories` — `forget` and `DELETE /memories/:id` identify affected day summaries (`source_message_ids` + `summaries_fts`), enqueue `trigger: "forget"` to rewrite each affected day summary (1 Flash-Lite call/day), mark parent rollups dirty, and re-embed `s:<day>`; `DELETE /memories` ("Clear all memories") clears memories, summaries, and all `m:*`/`s:*` vectors while advancing watermarks and invalidating active leases; update `persona.ts` forget copy.
 4. `test: cover memory.run races, gate, idempotency, forget and docs` — `memory-pipeline.test.ts`, `recall.test.ts`, `memory-rules.test.ts`, and `sweep.test.ts` covering checkout/commit races, lease expiry & error release, gate skip + logging, retry idempotency, consolidation, forget scrubbing, clear-all, coalescing, legacy alarm cleanup, and zero-Neon daily ticks.
 
-### Session 10d — Memory editing UI and docs
+### Session 10d — Memory editing UI and docs (done)
 
-1. `feat: add PATCH /memories/:id endpoint in TiboAgent` — Zod validation, `source = 'user_edit'`, inline re-embed + Vectorize upsert with `memory.run` fallback, updated `TiboMemory` protocol fields.
-2. `feat: support editing memories and expiry labels in UI` — update `web/src/hooks/use-tibo-memories.ts` and `web/src/components/tibo-memory-list.tsx` (inline edit with optimistic save/rollback, expiry indicator, search/filter).
-3. `docs: update architecture and background-jobs for memory v2` — update `notes/architecture.md` (§7.2, §7.3, §7.9, §7.10) and `notes/background-jobs.md` once 10c/10d are verified.
-
-**Tests:** HTTP memory CRUD tests (GET/PATCH/DELETE, 404 on expired/superseded, `user_edit` protection against auto-overwrite) + manual UI check in Settings → Tibo → Memory and `/inbox` Memory tab.
+1. `feat: add PATCH /memories/:id endpoint in TiboAgent` — Zod validation, `source = 'user_edit'`, inline re-embed + Vectorize upsert with `memory.run` fallback, 404 on expired/superseded, updated `TiboMemory` protocol fields (`api/src/tibo/memory-routes.ts`, `protocol.ts`, `memory.ts`, `TiboAgent.ts`).
+2. `feat: support editing memories and expiry labels in UI` — update `web/src/hooks/use-tibo-memories.ts`, `web/src/components/tibo-memory-list.tsx`, and Settings copy (inline edit with optimistic save/rollback, expiry badge for plans/events, search/kind filter in Settings and `/inbox` Memory tab).
+3. `test: cover HTTP memory CRUD, 404s, and user_edit survival` — `api/src/tibo/memory-routes.test.ts` covering GET/PATCH/DELETE, Zod validation, embed fallback, 404 on expired/superseded, and `user_edit` survival across inline/two-step extraction and consolidation.
+4. `docs: update architecture and background-jobs for memory v2` — update `notes/architecture.md` (§7.2, §7.3, §7.9, §7.10) and `notes/background-jobs.md` for memory v2.
 
 ---
 
