@@ -2,7 +2,7 @@
 
 import type { ContextSection } from "./context.ts";
 import { addDays, dayIn, startOfDayIn } from "./dates.ts";
-import { embedDocuments, embedQuery } from "./embeddings.ts";
+import { embedDocumentsLegacy as embedDocuments, embedQueryLegacy as embedQuery } from "./embeddings.ts";
 import { type MemoryRow, type MemoryStore, memoryVectorId, parseVectorId } from "./memory.ts";
 import { type MemoryEnv, memoryVector } from "./memory-jobs.ts";
 import {

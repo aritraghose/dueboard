@@ -6,7 +6,7 @@ import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions, readsPdfs
 import { FILE_TEXT_MAX_LENGTH, type FileLine, TURN_FILE_MAX_BYTES } from "./attachment-rules.ts";
 import { type AttachmentStore, fileContent } from "./attachments.ts";
 import { dayIn, timeIn } from "./dates.ts";
-import { embedDocuments } from "./embeddings.ts";
+import { embedDocumentsLegacy as embedDocuments } from "./embeddings.ts";
 import { chunkVectorId, type MemoryRow, type MemoryStore, memoryVectorId, parseVectorId } from "./memory.ts";
 import {
   CALLS_PER_RUN,
