@@ -11,7 +11,15 @@ import {
 } from "../domain/ask/ask-constants.ts";
 import type { AskPort } from "../domain-client.ts";
 import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions } from "../models.ts";
-import { askMessages, askSystemPrompt } from "./prompt.ts";
+import {
+  ASK_COVERAGE_QUESTIONS,
+  answerIsUnknown,
+  askCoverageInput,
+  classify,
+  decide,
+  decisionRunner,
+} from "../safety.ts";
+import { askMessages, askSystemPrompt, dontKnowLine, notAnsweredLine, ownerMaterial } from "./prompt.ts";
 import {
   ASK_QUESTION_PATH,
   ASK_THREAD_PATH,
@@ -124,22 +132,37 @@ export class AskAgentBase extends Agent<AskEnv> {
       if (!prepared.ok) return refuse(prepared.gate);
       this.countAttempt();
 
+      // The visitor's question is checked before anything is written. In parallel, a second check asks
+      // whether the owner's material covers it at all, so an uncovered question gets the fixed line
+      // without writing an answer. If the first check can't run the question waits; the second only
+      // ever saves a write.
+      const run = decisionRunner(this.env, { userId: `ask:${pair.username}` });
+      const [safety, coverage] = await Promise.all([
+        classify(run, question, "ask", { context: { owner: pair.username } }),
+        decide(run, askCoverageInput(ownerMaterial(prepared.owner), question), ASK_COVERAGE_QUESTIONS),
+      ]);
+      if (safety.action === "hold") return refuse("unavailable");
+
       let answer: string;
-      try {
-        const started = Date.now();
-        const { text, finishReason, usage } = await generateText({
-          model: languageModel(this.env, BACKGROUND_MODEL, `ask:${pair.username}`, "ask"),
-          system: askSystemPrompt(prepared.owner),
-          messages: askMessages(this.exchanges(), question),
-          providerOptions: modelOptions(BACKGROUND_MODEL, "ask"),
-          abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
-        });
-        logModelUsage(BACKGROUND_MODEL, "ask", usage, Date.now() - started);
-        answer = text.trim().slice(0, ASK_ANSWER_MAX_LENGTH);
-        if (answer.length === 0) console.error("Ask answer was empty", finishReason);
-      } catch (error) {
-        console.error("Ask answer failed", error);
-        return refuse("unavailable");
+      if (safety.action === "block") answer = notAnsweredLine(prepared.owner);
+      else if (answerIsUnknown(coverage)) answer = dontKnowLine(pair.username);
+      else {
+        try {
+          const started = Date.now();
+          const { text, finishReason, usage } = await generateText({
+            model: languageModel(this.env, BACKGROUND_MODEL, `ask:${pair.username}`, "ask"),
+            system: askSystemPrompt(prepared.owner),
+            messages: askMessages(this.exchanges(), question),
+            providerOptions: modelOptions(BACKGROUND_MODEL, "ask"),
+            abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
+          });
+          logModelUsage(BACKGROUND_MODEL, "ask", usage, Date.now() - started);
+          answer = text.trim().slice(0, ASK_ANSWER_MAX_LENGTH);
+          if (answer.length === 0) console.error("Ask answer was empty", finishReason);
+        } catch (error) {
+          console.error("Ask answer failed", error);
+          return refuse("unavailable");
+        }
       }
       if (answer.length === 0) return refuse("unavailable");
 

@@ -6,6 +6,18 @@ export const escapeTagText = (text: string): string =>
 
 export const dontKnowLine = (username: string) => `I don't know — you could reach out to @${username} directly.`;
 
+/** The fixed answer to a question the safety check flags: polite, and nothing about the owner. */
+export const notAnsweredLine = (owner: Pick<AskOwnerFacts, "name">) =>
+  `I can only help with questions about ${owner.name}. Is there something you'd like to know about them?`;
+
+/** Everything the owner shared, as plain text, for checking whether a question is covered. */
+export const ownerMaterial = (owner: Pick<AskOwnerFacts, "instructions" | "sharedContext" | "documents">) =>
+  [
+    `Instructions:\n${owner.instructions.trim() || "(none)"}`,
+    `Context:\n${owner.sharedContext.trim() || "(none)"}`,
+    ...owner.documents.map((document) => `Document "${document.name}":\n${document.text.trim()}`),
+  ].join("\n\n");
+
 export function askSystemPrompt(owner: AskOwnerFacts): string {
   const instructions = owner.instructions.trim();
   const context = owner.sharedContext.trim();
