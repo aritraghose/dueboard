@@ -13,6 +13,8 @@ import type { TiboAttachment, TiboMessage } from "./protocol.ts";
 import {
   attachmentSafetyInput,
   checkIncomingMessages,
+  clearAllMemories,
+  findAffectedSummaryDays,
   forget,
   hasExplicitRememberRequest,
   MemoryRefs,
@@ -438,8 +440,88 @@ describe("forget SQLite fallback", () => {
     // Second step with ref deletes both vector and SQLite row.
     const deleted = await forget(ctx, refs, { refs: ["m1"] });
     expect(deleted.forgotten.map((m) => m.id)).toEqual([mochi.id]);
+    expect(deleted.scrubs).toEqual([]);
     expect(store.memory(mochi.id)).toBeNull();
     expect(fake.deleted).toEqual([memoryVectorId(mochi.id)]);
+  });
+
+  test("forget identifies affected day summaries via source_message_ids and summaries_fts", async () => {
+    const fake = makeEnv();
+    const { ctx, store, thread } = makeCtx(fake.env);
+    const refs = new MemoryRefs();
+
+    const msg = thread.add({
+      role: "user",
+      body: "My cat Mochi loves salmon.",
+      createdAt: Date.parse("2026-12-15T10:00:00Z"),
+    });
+    store.saveSummary({
+      level: "day",
+      periodStart: "2026-12-15",
+      text: "Talked about work deadlines.",
+      throughMessageId: msg.id,
+      throughSeq: 1,
+    });
+    store.saveSummary({
+      level: "day",
+      periodStart: "2026-12-18",
+      text: "Took Mochi to the vet.",
+      throughMessageId: "m2",
+      throughSeq: 2,
+    });
+    const mochi = store.addMemory({
+      text: "Has a cat named Mochi.",
+      kind: "fact",
+      importance: 3,
+      sourceMessageIds: [msg.id],
+    });
+
+    expect(findAffectedSummaryDays(store, thread, mochi, "UTC")).toEqual(["2026-12-18", "2026-12-15"]);
+    const ref = refs.ref(mochi.id);
+    const res = await forget(ctx, refs, { refs: [ref] });
+    expect(res.scrubs).toEqual([{ days: ["2026-12-18", "2026-12-15"], forgottenText: "Has a cat named Mochi." }]);
+  });
+
+  test("clearAllMemories clears memories, summaries, and all vectors, advances watermarks, and invalidates leases", async () => {
+    const fake = makeEnv();
+    const { store, thread } = makeCtx(fake.env);
+    thread.add({ role: "user", body: "Message 1" });
+    thread.add({ role: "tibo", body: "Reply 1" });
+
+    const mem = store.addMemory({ text: "Lives in Boston.", kind: "fact", importance: 3, sourceMessageIds: [] });
+    store.saveSummary({
+      level: "day",
+      periodStart: "2026-12-20",
+      text: "Talked about moving to Boston.",
+      throughMessageId: "m1",
+      throughSeq: 1,
+    });
+    store.saveSummary({
+      level: "month",
+      periodStart: "2026-12-01",
+      text: "December summary.",
+      throughMessageId: "m1",
+      throughSeq: 1,
+    });
+    store.setDirtyRollups(new Set(["month:2026-12-01"]));
+    store.set("time_zone", "America/New_York");
+    store.acquireLease("in-flight-lease", NOW);
+
+    const result = await clearAllMemories(fake.env, store, thread);
+    expect(result.deletedVectors).toBe(2);
+    expect(fake.deleted.sort()).toEqual([memoryVectorId(mem.id), summaryVectorId("2026-12-20")].sort());
+    expect(store.countActive(NOW)).toBe(0);
+    expect(store.latestSummaries("day", 10)).toEqual([]);
+    expect(store.latestSummaries("month", 10)).toEqual([]);
+    expect(store.searchSummaries('"boston"', { limit: 10 })).toEqual([]);
+    expect(store.dirtyRollups().size).toBe(0);
+    // Watermarks advanced to lastSeq so old messages are never re-extracted or re-summarized.
+    expect(store.getNumber("extracted_seq")).toBe(2);
+    expect(store.getNumber("summarized_seq")).toBe(2);
+    // Active lease invalidated so an in-flight run fails commit with lease_lost.
+    expect(store.hasLease("in-flight-lease", NOW + 1000)).toBe(false);
+    // Cached profile preferences preserved.
+    expect(store.get("time_zone")).toBe("America/New_York");
   });
 });
 

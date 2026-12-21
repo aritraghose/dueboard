@@ -7,6 +7,7 @@ import {
   CONSOLIDATION_HARD_THRESHOLD,
   CONSOLIDATION_INTERVAL_MS,
   CONSOLIDATION_SOFT_THRESHOLD,
+  cancelLegacyMemoryAlarms,
   childLevel,
   computeExpiry,
   cosine,
@@ -20,9 +21,11 @@ import {
   FLAGGED_LINE,
   ftsQuery,
   INLINE_MEMORY_LIMIT,
+  LEGACY_MEMORY_CALLBACK,
   MONTH_ROLLUP_MIN_NEW_DAYS,
   needsConsolidation,
   nextTurnMemoryJob,
+  PENDING_RUN_STALE_MS,
   parentPeriods,
   parseModelJson,
   periodEnd,
@@ -31,6 +34,7 @@ import {
   SECTION_BUDGET_TOKENS,
   SETTLE_MS,
   SUMMARY_LEVELS,
+  shouldEnqueueMemoryRun,
   shouldRollUpMonth,
   shouldRollUpYear,
   shouldSearchMemories,
@@ -337,6 +341,72 @@ describe("helpers", () => {
     });
     expect(nextTurnMemoryJob({ ...empty, hasDirtyRollups: true }, 60)).toEqual({ delaySeconds: 60, reason: "turn" });
     expect(nextTurnMemoryJob({ ...empty, hasUnembedded: true }, 60)).toEqual({ delaySeconds: 60, reason: "turn" });
+  });
+
+  test("shouldEnqueueMemoryRun keeps at most one pending run per Tibo and never drops forget", () => {
+    const now = Date.parse("2026-12-21T12:00:00Z");
+    // No pending run -> enqueue.
+    expect(shouldEnqueueMemoryRun({ now, delaySeconds: 3660, existingDueAt: 0, trigger: "idle" })).toEqual({
+      enqueue: true,
+      nextDueAt: now + 3660_000,
+    });
+    // Later or equal run while one is already pending -> skip.
+    expect(shouldEnqueueMemoryRun({ now, delaySeconds: 3660, existingDueAt: now + 60_000, trigger: "idle" })).toEqual({
+      enqueue: false,
+    });
+    expect(shouldEnqueueMemoryRun({ now, delaySeconds: 60, existingDueAt: now + 60_000, trigger: "turn" })).toEqual({
+      enqueue: false,
+    });
+    // Earlier trigger (60s turn) pulls forward a 61-min settle run.
+    expect(shouldEnqueueMemoryRun({ now, delaySeconds: 60, existingDueAt: now + 3660_000, trigger: "turn" })).toEqual({
+      enqueue: true,
+      nextDueAt: now + 60_000,
+    });
+    // Stale due timestamp (> PENDING_RUN_STALE_MS in the past) allows a fresh enqueue.
+    expect(
+      shouldEnqueueMemoryRun({
+        now,
+        delaySeconds: 60,
+        existingDueAt: now - PENDING_RUN_STALE_MS - 1000,
+        trigger: "turn",
+      }),
+    ).toEqual({ enqueue: true, nextDueAt: now + 60_000 });
+    // Forget scrub always enqueues even when a turn run is pending.
+    expect(shouldEnqueueMemoryRun({ now, delaySeconds: 0, existingDueAt: now + 30_000, trigger: "forget" })).toEqual({
+      enqueue: true,
+      nextDueAt: now,
+    });
+  });
+
+  test("cancelLegacyMemoryAlarms clears leftover runMemoryJobs alarms once and leaves other alarms intact", async () => {
+    let migrated: string | null = null;
+    let rows = [
+      { id: "m1", callback: LEGACY_MEMORY_CALLBACK },
+      { id: "m2", callback: LEGACY_MEMORY_CALLBACK },
+      { id: "r1", callback: "reminderFire" },
+      { id: "rel1", callback: "relayTurnFire" },
+    ];
+    const host = {
+      listSchedules: async () => [...rows],
+      cancelSchedule: async (id: string) => {
+        rows = rows.filter((row) => row.id !== id);
+      },
+    };
+    const state = {
+      get: () => migrated,
+      set: (value: string) => {
+        migrated = value;
+      },
+    };
+
+    expect(await cancelLegacyMemoryAlarms(host, state)).toBe(2);
+    expect(state.get()).toBe("1");
+    expect(rows.map((r) => r.callback)).toEqual(["reminderFire", "relayTurnFire"]);
+
+    // Second start is a no-op once migrated.
+    rows.push({ id: "m3", callback: LEGACY_MEMORY_CALLBACK });
+    expect(await cancelLegacyMemoryAlarms(host, state)).toBe(0);
+    expect(rows).toHaveLength(3);
   });
 });
 

@@ -509,4 +509,99 @@ describe("persistent JobScheduler cap and idempotency stores", () => {
     expect(store.hasCompletedJob("boundary-job")).toBe(true);
     expect(store.hasCompletedJob("recent-job")).toBe(true);
   });
+
+  test("daily scheduler tick enqueues memory.run for summaries and expiry sweeps with zero Neon wakes", async () => {
+    const store = makeSchedulerStore();
+    const logs = makeLogCollector();
+    const enqueued: JobEnvelope[] = [];
+    let domainTouched = 0;
+
+    const forbiddenDomain = new Proxy({} as DomainBinding, {
+      get(_target, prop) {
+        domainTouched += 1;
+        throw new Error(`DomainWorker.${String(prop)} must not be called for daily memory.run`);
+      },
+    });
+
+    // User 1 chatted in Asia/Kolkata on Dec 20 (local midnight Dec 21 = Dec 20 18:30Z, off 6h boundary!).
+    const regTime = Date.parse("2026-12-20T10:00:00Z");
+    store.registerMemoryUser(
+      { userId: "u-summary", timeZone: "Asia/Kolkata", needsDaily: true, nextExpiryAt: null },
+      regTime,
+    );
+    // User 2 has an expiring memory due at Dec 20 18:30Z (local midnight Dec 21 in Kolkata), no new chat.
+    store.registerMemoryUser(
+      {
+        userId: "u-expiry",
+        timeZone: "Asia/Kolkata",
+        needsDaily: false,
+        nextExpiryAt: Date.parse("2026-12-20T18:30:00Z"),
+      },
+      regTime,
+    );
+    // User 3 has no unsummarized chat and no expiry -> automatically unregistered.
+    store.registerMemoryUser(
+      { userId: "u-idle", timeZone: "Asia/Kolkata", needsDaily: false, nextExpiryAt: null },
+      regTime,
+    );
+    expect(store.getMemoryUser("u-idle")).toBeNull();
+
+    // Before local midnight (18:00Z = 23:30 IST on Dec 20): neither user is due.
+    const beforeTick = Date.parse("2026-12-20T17:30:00Z");
+    const pre = await runScheduledSweep(beforeTick, {
+      scheduler: store,
+      domain: forbiddenDomain,
+      enqueueBatch: async (jobs) => {
+        enqueued.push(...jobs);
+      },
+      now: () => beforeTick + 5,
+      logSink: logs.sink,
+    });
+    expect(pre).toEqual({ bucket: "2026-12-20T17:30Z", neonWoke: false, enqueued: 0 });
+    expect(enqueued).toHaveLength(0);
+
+    // At 18:30Z (= 00:00 IST on Dec 21, non-6h tick): both u-summary and u-expiry enqueue memory.run with 0 Neon wakes!
+    const midnightTick = Date.parse("2026-12-20T18:30:00Z");
+    const due = await runScheduledSweep(midnightTick, {
+      scheduler: store,
+      domain: forbiddenDomain,
+      enqueueBatch: async (jobs) => {
+        enqueued.push(...jobs);
+      },
+      now: () => midnightTick + 5,
+      logSink: logs.sink,
+    });
+    expect(domainTouched).toBe(0);
+    expect(due).toEqual({ bucket: "2026-12-20T18:30Z", neonWoke: false, enqueued: 2 });
+    expect(
+      enqueued.map((j) => ({ type: j.type, userId: j.userId, payload: j.payload, key: j.idempotencyKey })),
+    ).toEqual([
+      {
+        type: "memory.run",
+        userId: "u-expiry",
+        payload: { trigger: "daily" },
+        key: "memory.run:u-expiry:daily:2026-12-21",
+      },
+      {
+        type: "memory.run",
+        userId: "u-summary",
+        payload: { trigger: "daily" },
+        key: "memory.run:u-summary:daily:2026-12-21",
+      },
+    ]);
+
+    // Next 30-min tick (19:00Z) does not double-enqueue either user for Dec 21.
+    const afterTick = Date.parse("2026-12-20T19:00:00Z");
+    const repeat = await runScheduledSweep(afterTick, {
+      scheduler: store,
+      domain: forbiddenDomain,
+      enqueueBatch: async (jobs) => {
+        enqueued.push(...jobs);
+      },
+      now: () => afterTick + 5,
+      logSink: logs.sink,
+    });
+    expect(repeat).toEqual({ bucket: "2026-12-20T19:00Z", neonWoke: false, enqueued: 0 });
+    expect(domainTouched).toBe(0);
+  });
 });
