@@ -18,6 +18,11 @@ export const MODEL_FAMILY_AVAILABLE: Record<ModelFamily, boolean> = {
 // The model behind memory work, file notes and the Ask page, whatever the user picked.
 export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 
+// The decision model behind the safety checks (`api/src/safety.ts`). Moving to another one, such as
+// `google/gemini-decision-2` once AI Gateway's catalog lists it, is one entry in `DECISION_MODEL_INFO`
+// plus this line; re-check its `threshold` first, since each model spreads its probabilities differently.
+export const DECISION_MODEL: DecisionModel = "google/gemini-decision-1";
+
 // ─── The catalog ────────────────────────────────────────────────────────────────────────────────
 // One entry per model: adding a model is one entry here (plus its family, if it starts one).
 // `api` says how `api/src/models.ts` reaches it, always through the stage's AI Gateway:
@@ -112,6 +117,23 @@ export type AiModel = keyof typeof AI_MODEL_INFO;
 export const AI_MODELS = Object.keys(AI_MODEL_INFO) as readonly AiModel[];
 
 export const modelInfo = (model: AiModel): AiModelInfo => AI_MODEL_INFO[model];
+
+// ─── Decision models ────────────────────────────────────────────────────────────────────────────
+// Models that answer typed yes/no questions with calibrated probabilities and write no text. They run
+// on `env.AI.run(<catalog id>, { input, questions })` through the stage's AI Gateway, with our stored
+// key, as Cloudflare's catalog page shows. The id is the gateway catalog's spelling.
+
+export interface DecisionModelInfo {
+  readonly label: string;
+  /** A yes answer at or above this probability counts. Gemini Decision 1 answers within 0.01–0.99. */
+  readonly threshold: number;
+}
+
+export const DECISION_MODEL_INFO = {
+  "google/gemini-decision-1": { label: "Gemini Decision 1", threshold: 0.7 },
+} as const satisfies Record<string, DecisionModelInfo>;
+
+export type DecisionModel = keyof typeof DECISION_MODEL_INFO;
 
 // ─── Families ───────────────────────────────────────────────────────────────────────────────────
 

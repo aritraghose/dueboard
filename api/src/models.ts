@@ -7,7 +7,7 @@ import { createOpenAI, type OpenAIResponsesProviderOptions } from "@ai-sdk/opena
 import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 import { type CloudflareLanguageModelId, createAI } from "agents/models/ai-sdk";
 import type { LanguageModelUsage } from "ai";
-import { type AiModel, type ModelPurpose, modelInfo } from "./domain/core/ai-models.ts";
+import { type AiModel, type DecisionModel, type ModelPurpose, modelInfo } from "./domain/core/ai-models.ts";
 
 export { type AiModel, BACKGROUND_MODEL, type ModelPurpose } from "./domain/core/ai-models.ts";
 
@@ -55,25 +55,39 @@ export function modelOptions(
   return {};
 }
 
+/** A decision model's token count: input only, since it writes nothing. */
+export interface DecisionUsage {
+  readonly inputTokens: number;
+}
+
 export function logModelUsage(
   model: AiModel,
   purpose: ModelPurpose,
   usage: LanguageModelUsage,
   ms: number,
   step?: number,
+): void;
+export function logModelUsage(model: DecisionModel, purpose: "safety", usage: DecisionUsage, ms: number): void;
+export function logModelUsage(
+  model: AiModel | DecisionModel,
+  purpose: ModelPurpose | "safety",
+  usage: LanguageModelUsage | DecisionUsage,
+  ms: number,
+  step?: number,
 ) {
   const input = usage.inputTokens ?? 0;
-  const cached = usage.inputTokenDetails.cacheReadTokens ?? 0;
+  const full = "inputTokenDetails" in usage ? usage : null;
+  const cached = full?.inputTokenDetails.cacheReadTokens ?? 0;
   console.log("Model usage", {
     model,
     purpose,
     ...(step !== undefined ? { step } : {}),
-    effort: modelInfo(model).effort[purpose],
+    ...(purpose !== "safety" ? { effort: modelInfo(model as AiModel).effort[purpose] } : {}),
     input,
     cached,
     cachedPct: input > 0 ? Math.round((cached / input) * 100) : 0,
-    output: usage.outputTokens ?? 0,
-    reasoning: usage.outputTokenDetails.reasoningTokens ?? 0,
+    output: full?.outputTokens ?? 0,
+    reasoning: full?.outputTokenDetails.reasoningTokens ?? 0,
     ms,
   });
 }
