@@ -229,6 +229,12 @@ export class Thread {
     return this.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM messages WHERE seq > ?`, afterSeq).one().n;
   }
 
+  countUserAfter(afterSeq: number): number {
+    return this.sql
+      .exec<{ n: number }>(`SELECT count(*) AS n FROM messages WHERE role = 'user' AND seq > ?`, afterSeq)
+      .one().n;
+  }
+
   search(
     match: string,
     options: { from?: number; to?: number; limit: number },

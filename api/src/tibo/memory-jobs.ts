@@ -5,13 +5,19 @@ import { z } from "zod";
 import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { FILE_TEXT_MAX_LENGTH, type FileLine, TURN_FILE_MAX_BYTES } from "./attachment-rules.ts";
 import { type AttachmentStore, fileContent } from "./attachments.ts";
-import { dayIn, timeIn } from "./dates.ts";
+import { dayIn, startOfDayIn, timeIn } from "./dates.ts";
 import { embedDocuments } from "./embeddings.ts";
-import { chunkVectorId, type MemoryRow, type MemoryStore, memoryVectorId, parseVectorId } from "./memory.ts";
+import {
+  type MemoryRow,
+  type MemoryStore,
+  memoryVectorId,
+  parseVectorId,
+  type SummaryRow,
+  summaryVectorId,
+} from "./memory.ts";
 import {
   CALLS_PER_RUN,
   childLevel,
-  chunkMessages,
   cosine,
   DAY_SUMMARY_THRESHOLD,
   EXTRACT_BATCH,
@@ -68,7 +74,7 @@ const Candidates = z.object({
       z.object({
         text: z.string().min(3).max(400),
         kind: z.enum(TIBO_MEMORY_KINDS).catch("fact"),
-        importance: z.coerce.number().catch(1),
+        importance: z.coerce.number().catch(2),
         sources: z.array(z.coerce.number()).catch([]),
       }),
     )
@@ -120,7 +126,6 @@ export class MemoryJobs {
     await this.extract();
     await this.summarizeDays();
     await this.rollUp();
-    this.chunkThread();
     await this.embedPending();
     return {
       more: this.more,
@@ -160,7 +165,9 @@ export class MemoryJobs {
     return text;
   }
 
-  private async embed(texts: readonly string[]): Promise<number[][] | null> {
+  private async embed(
+    texts: readonly (string | { readonly text: string; readonly title?: string })[],
+  ): Promise<number[][] | null> {
     if (texts.length === 0) return [];
     if (!this.ctx.store.spend("embeddings", texts.length, this.ctx.cap.embeddings, this.today)) {
       this.outOfBudget = true;
@@ -481,45 +488,8 @@ export class MemoryJobs {
     return true;
   }
 
-  private chunkThread() {
-    const { store, thread, now } = this.ctx;
-    const read = thread.after(store.getNumber("chunked_seq"), 400);
-    const waiting = read.findIndex((message) => this.awaitingNotes(message));
-    const pending = waiting === -1 ? read : read.slice(0, waiting);
-    const last = pending.at(-1);
-    if (!last) return;
-    const chunks = chunkMessages(
-      pending.map((message) => ({
-        ...message,
-        day: this.dayOf(message.createdAt),
-        files: this.files(message, "search"),
-      })),
-      waiting === -1 && pending.length < 400 && now.getTime() - last.createdAt >= SETTLE_MS,
-    );
-    for (const chunk of chunks) {
-      store.addChunk(chunk);
-      store.set("chunked_seq", chunk.toSeq);
-    }
-    if (pending.length === 400) this.more = true;
-  }
-
   private async embedPending() {
-    const { env, store, userId } = this.ctx;
-    const chunks = store.chunksToEmbed(100);
-    if (chunks.length > 0) this.ctx.progress?.("Indexing our chats for search");
-    const chunkVectors = await this.embed(chunks.map((chunk) => chunk.text));
-    if (chunkVectors === null) return;
-    if (chunks.length > 0) {
-      await env.MEMORY.upsert(
-        chunks.map((chunk, index) => ({
-          id: chunkVectorId(chunk.id),
-          values: chunkVectors[index]!,
-          namespace: userId,
-          metadata: { type: "message", created_at: chunk.startedAt },
-        })),
-      );
-      store.markChunksEmbedded(chunks.map((chunk) => chunk.id));
-    }
+    const { env, store, userId, timeZone } = this.ctx;
     const memories = store.memoriesToEmbed(50);
     const memoryVectors = await this.embed(memories.map((memory) => memory.text));
     if (memoryVectors === null) return;
@@ -527,7 +497,19 @@ export class MemoryJobs {
       await env.MEMORY.upsert(memories.map((memory, index) => memoryVector(memory, memoryVectors[index]!, userId)));
       store.markMemoriesEmbedded(memories.map((memory) => memory.id));
     }
-    if (chunks.length === 100 || memories.length === 50) this.more = true;
+    const summaries = store.summariesToEmbed(50);
+    if (summaries.length > 0) this.ctx.progress?.("Indexing our chats for search");
+    const summaryVectors = await this.embed(
+      summaries.map((summary) => ({ title: periodLabel("day", summary.periodStart), text: summary.text })),
+    );
+    if (summaryVectors === null) return;
+    if (summaries.length > 0) {
+      await env.MEMORY.upsert(
+        summaries.map((summary, index) => summaryVector(summary, summaryVectors[index]!, userId, timeZone)),
+      );
+      store.markSummariesEmbedded(summaries.map((summary) => summary.periodStart));
+    }
+    if (memories.length === 50 || summaries.length === 50) this.more = true;
   }
 }
 
@@ -536,6 +518,18 @@ export const memoryVector = (memory: MemoryRow, values: number[], userId: string
   values,
   namespace: userId,
   metadata: { type: "memory", kind: memory.kind, created_at: memory.createdAt },
+});
+
+export const summaryVector = (
+  summary: SummaryRow,
+  values: number[],
+  userId: string,
+  timeZone: string,
+): VectorizeVector => ({
+  id: summaryVectorId(summary.periodStart),
+  values,
+  namespace: userId,
+  metadata: { type: "summary", created_at: startOfDayIn(timeZone, summary.periodStart) },
 });
 
 const extractSystem = (

@@ -1,49 +1,77 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import type { AttachmentStore, StoredAttachment } from "./attachments.ts";
+import { dayIn } from "./dates.ts";
 import { EMBEDDING_MODEL } from "./embeddings.ts";
-import type { Chunk, SummaryLevel } from "./memory-rules.ts";
-import type { TiboMemory, TiboMemoryKind } from "./protocol.ts";
+import { EXTRACT_MAX, type SummaryLevel } from "./memory-rules.ts";
+import type { TiboMemory, TiboMemoryKind, TiboMessage } from "./protocol.ts";
+import type { Thread } from "./thread.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS summaries (
-  level TEXT NOT NULL CHECK (level IN ('day', 'week', 'month', 'year')),
+  level TEXT NOT NULL CHECK (level IN ('day', 'month', 'year')),
   period_start TEXT NOT NULL,
   text TEXT NOT NULL,
   through_message_id TEXT NOT NULL,
   through_seq INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  embedding_model TEXT,
   PRIMARY KEY (level, period_start)
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS summaries_fts USING fts5(
+  text, content = 'summaries', content_rowid = 'rowid', tokenize = 'porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS summaries_fts_insert AFTER INSERT ON summaries BEGIN
+  INSERT INTO summaries_fts (rowid, text) VALUES (new.rowid, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS summaries_fts_delete AFTER DELETE ON summaries BEGIN
+  INSERT INTO summaries_fts (summaries_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS summaries_fts_update AFTER UPDATE OF text ON summaries BEGIN
+  INSERT INTO summaries_fts (summaries_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+  INSERT INTO summaries_fts (rowid, text) VALUES (new.rowid, new.text);
+END;
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   text TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('fact', 'preference', 'person', 'event', 'plan')),
-  importance INTEGER NOT NULL DEFAULT 1 CHECK (importance BETWEEN 1 AND 3),
+  importance INTEGER NOT NULL DEFAULT 2 CHECK (importance IN (2, 3)),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'expired')),
+  source TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto', 'explicit', 'user_edit')),
+  event_date TEXT,
+  expires_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   superseded_by TEXT,
   source_message_ids TEXT NOT NULL DEFAULT '[]',
   embedding_model TEXT
 );
-CREATE INDEX IF NOT EXISTS memories_active_idx ON memories (superseded_by, updated_at);
-CREATE TABLE IF NOT EXISTS message_chunks (
-  id TEXT PRIMARY KEY,
-  from_seq INTEGER NOT NULL,
-  to_seq INTEGER NOT NULL,
-  day TEXT NOT NULL,
-  started_at INTEGER NOT NULL,
-  ended_at INTEGER NOT NULL,
-  text TEXT NOT NULL,
-  embedding_model TEXT
-);
+CREATE INDEX IF NOT EXISTS memories_active_idx ON memories (status, expires_at, updated_at);
 CREATE TABLE IF NOT EXISTS memory_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
 `;
 
+export const MEMORY_STATUSES = ["active", "superseded", "expired"] as const;
+export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+
+export const MEMORY_SOURCES = ["auto", "explicit", "user_edit"] as const;
+export type MemorySource = (typeof MEMORY_SOURCES)[number];
+
+/** Single 10-minute lease held by an in-flight background memory run. */
+export const JOB_LEASE_MS = 10 * 60_000;
+
+const CHECKOUT_INLINE_LIMIT = 40;
+const CHECKOUT_RECENT_LIMIT = 10;
+const CHECKOUT_PENDING_FILES = 4;
+
 export interface MemoryRow extends TiboMemory {
   readonly importance: number;
+  readonly status: MemoryStatus;
+  readonly source: MemorySource;
+  readonly eventDate: string | null;
+  readonly expiresAt: number | null;
   readonly supersededBy: string | null;
   readonly sourceMessageIds: readonly string[];
 }
@@ -57,11 +85,11 @@ export interface SummaryRow {
   readonly updatedAt: number;
 }
 
-export interface ChunkRow {
-  readonly id: string;
-  readonly day: string;
-  readonly startedAt: number;
+export interface SummarySearchHit {
+  readonly level: SummaryLevel;
+  readonly periodStart: string;
   readonly text: string;
+  readonly snippet: string;
 }
 
 type MemoryDbRow = {
@@ -69,10 +97,15 @@ type MemoryDbRow = {
   text: string;
   kind: TiboMemoryKind;
   importance: number;
+  status: MemoryStatus;
+  source: MemorySource;
+  event_date: string | null;
+  expires_at: number | null;
   created_at: number;
   updated_at: number;
   superseded_by: string | null;
   source_message_ids: string;
+  embedding_model: string | null;
 };
 
 const toMemory = (row: MemoryDbRow): MemoryRow => ({
@@ -80,6 +113,10 @@ const toMemory = (row: MemoryDbRow): MemoryRow => ({
   text: row.text,
   kind: row.kind,
   importance: row.importance,
+  status: row.status,
+  source: row.source,
+  eventDate: row.event_date,
+  expiresAt: row.expires_at,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   supersededBy: row.superseded_by,
@@ -104,26 +141,45 @@ const toSummary = (row: SummaryDbRow): SummaryRow => ({
   updatedAt: row.updated_at,
 });
 
+const clampImportance = (importance: number) => Math.min(3, Math.max(2, Math.round(importance)));
+
+const escapeLike = (term: string) => term.replace(/[\\%_]/g, "\\$&");
+
 export const memoryVectorId = (id: string) => `m:${id}`;
-export const chunkVectorId = (id: string) => `c:${id}`;
+export const summaryVectorId = (day: string) => `s:${day}`;
 export const parseVectorId = (vectorId: string) =>
   vectorId.startsWith("m:")
     ? ({ type: "memory", id: vectorId.slice(2) } as const)
-    : vectorId.startsWith("c:")
-      ? ({ type: "message", id: vectorId.slice(2) } as const)
+    : vectorId.startsWith("s:")
+      ? ({ type: "summary", id: vectorId.slice(2) } as const)
       : null;
 
-type StateKey =
+export type StateKey =
   | "summarized_seq"
   | "extracted_seq"
-  | "chunked_seq"
   | "time_zone"
   | "first_name"
   | "dirty_rollups"
   | "budget_day"
   | "budget_model_calls"
   | "budget_embeddings"
-  | "withheld_relays";
+  | "withheld_relays"
+  | "job_lease_id"
+  | "job_lease_until"
+  | "last_consolidated_at"
+  | "next_job_due_at"
+  | "memory_alarms_migrated";
+
+export interface MemoryUpdatePatch {
+  readonly text?: string;
+  readonly kind?: TiboMemoryKind;
+  readonly importance?: number;
+  readonly source?: MemorySource;
+  readonly eventDate?: string | null;
+  readonly expiresAt?: number | null;
+  readonly sourceMessageIds?: readonly string[];
+  readonly now?: number;
+}
 
 export class MemoryStore {
   constructor(private readonly sql: SqlStorage) {}
@@ -151,6 +207,20 @@ export class MemoryStore {
     );
   }
 
+  deleteState(key: StateKey) {
+    this.sql.exec(`DELETE FROM memory_state WHERE key = ?`, key);
+  }
+
+  budgetRemaining(today: string, cap: { readonly modelCalls: number; readonly embeddings: number }) {
+    if (this.get("budget_day") !== today) {
+      return { modelCalls: cap.modelCalls, embeddings: cap.embeddings };
+    }
+    return {
+      modelCalls: Math.max(0, cap.modelCalls - this.getNumber("budget_model_calls")),
+      embeddings: Math.max(0, cap.embeddings - this.getNumber("budget_embeddings")),
+    };
+  }
+
   spend(what: "model_calls" | "embeddings", amount: number, cap: number, today: string): boolean {
     if (this.get("budget_day") !== today) {
       this.set("budget_day", today);
@@ -161,6 +231,36 @@ export class MemoryStore {
     const spent = this.getNumber(key);
     if (spent + amount > cap) return false;
     this.set(key, spent + amount);
+    return true;
+  }
+
+  recordSpend(usage: { readonly modelCalls: number; readonly embeddings: number }, today: string) {
+    if (this.get("budget_day") !== today) {
+      this.set("budget_day", today);
+      this.set("budget_model_calls", 0);
+      this.set("budget_embeddings", 0);
+    }
+    if (usage.modelCalls > 0) this.set("budget_model_calls", this.getNumber("budget_model_calls") + usage.modelCalls);
+    if (usage.embeddings > 0) this.set("budget_embeddings", this.getNumber("budget_embeddings") + usage.embeddings);
+  }
+
+  acquireLease(leaseId: string, now = Date.now(), ttlMs = JOB_LEASE_MS): boolean {
+    const heldId = this.get("job_lease_id");
+    const heldUntil = this.getNumber("job_lease_until");
+    if (heldId && heldUntil > now && heldId !== leaseId) return false;
+    this.set("job_lease_id", leaseId);
+    this.set("job_lease_until", now + ttlMs);
+    return true;
+  }
+
+  hasLease(leaseId: string, now = Date.now()): boolean {
+    return this.get("job_lease_id") === leaseId && this.getNumber("job_lease_until") > now;
+  }
+
+  releaseLease(leaseId: string): boolean {
+    if (this.get("job_lease_id") !== leaseId) return false;
+    this.deleteState("job_lease_id");
+    this.deleteState("job_lease_until");
     return true;
   }
 
@@ -191,6 +291,18 @@ export class MemoryStore {
       .map(toSummary);
   }
 
+  summariesByPeriods(level: SummaryLevel, periodStarts: readonly string[]): SummaryRow[] {
+    if (periodStarts.length === 0) return [];
+    return this.sql
+      .exec<SummaryDbRow>(
+        `SELECT * FROM summaries WHERE level = ? AND period_start IN (${periodStarts.map(() => "?").join(", ")})`,
+        level,
+        ...periodStarts,
+      )
+      .toArray()
+      .map(toSummary);
+  }
+
   latestSummaries(level: SummaryLevel, limit: number): SummaryRow[] {
     return this.sql
       .exec<SummaryDbRow>(`SELECT * FROM summaries WHERE level = ? ORDER BY period_start DESC LIMIT ?`, level, limit)
@@ -204,20 +316,86 @@ export class MemoryStore {
     text: string;
     throughMessageId: string;
     throughSeq: number;
+    now?: number;
   }) {
     this.sql.exec(
-      `INSERT INTO summaries (level, period_start, text, through_message_id, through_seq, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO summaries (level, period_start, text, through_message_id, through_seq, updated_at, embedding_model)
+       VALUES (?, ?, ?, ?, ?, ?, NULL)
        ON CONFLICT (level, period_start) DO UPDATE SET
          text = excluded.text, through_message_id = excluded.through_message_id,
-         through_seq = excluded.through_seq, updated_at = excluded.updated_at`,
+         through_seq = excluded.through_seq, updated_at = excluded.updated_at,
+         embedding_model = NULL`,
       input.level,
       input.periodStart,
       input.text,
       input.throughMessageId,
       input.throughSeq,
-      Date.now(),
+      input.now ?? Date.now(),
     );
+  }
+
+  summariesToEmbed(limit: number): SummaryRow[] {
+    return this.sql
+      .exec<SummaryDbRow>(
+        `SELECT * FROM summaries
+         WHERE level = 'day' AND (embedding_model IS NULL OR embedding_model != ?)
+         ORDER BY period_start LIMIT ?`,
+        EMBEDDING_MODEL,
+        limit,
+      )
+      .toArray()
+      .map(toSummary);
+  }
+
+  markSummariesEmbedded(periodStarts: readonly string[]) {
+    for (const day of periodStarts) {
+      this.sql.exec(
+        `UPDATE summaries SET embedding_model = ? WHERE level = 'day' AND period_start = ?`,
+        EMBEDDING_MODEL,
+        day,
+      );
+    }
+  }
+
+  searchSummaries(
+    match: string,
+    options: {
+      readonly fromDay?: string;
+      readonly toDay?: string;
+      readonly level?: SummaryLevel;
+      readonly limit: number;
+    },
+  ): SummarySearchHit[] {
+    const filters = ["summaries_fts MATCH ?"];
+    const params: unknown[] = [match];
+    if (options.level) {
+      filters.push("s.level = ?");
+      params.push(options.level);
+    }
+    if (options.fromDay) {
+      filters.push("s.period_start >= ?");
+      params.push(options.fromDay);
+    }
+    if (options.toDay) {
+      filters.push("s.period_start <= ?");
+      params.push(options.toDay);
+    }
+    params.push(options.limit);
+    return this.sql
+      .exec<{ level: SummaryLevel; period_start: string; text: string; snippet: string }>(
+        `SELECT s.level, s.period_start, s.text, snippet(summaries_fts, 0, '', '', '…', 24) AS snippet
+         FROM summaries_fts f JOIN summaries s ON s.rowid = f.rowid
+         WHERE ${filters.join(" AND ")}
+         ORDER BY bm25(summaries_fts) LIMIT ?`,
+        ...params,
+      )
+      .toArray()
+      .map((row) => ({
+        level: row.level,
+        periodStart: row.period_start,
+        text: row.text,
+        snippet: row.snippet,
+      }));
   }
 
   memory(id: string): MemoryRow | null {
@@ -225,29 +403,53 @@ export class MemoryStore {
     return row ? toMemory(row) : null;
   }
 
-  activeMemories(ids: readonly string[]): MemoryRow[] {
+  activeMemories(ids: readonly string[], now = Date.now()): MemoryRow[] {
     if (ids.length === 0) return [];
     return this.sql
       .exec<MemoryDbRow>(
-        `SELECT * FROM memories WHERE superseded_by IS NULL AND id IN (${ids.map(() => "?").join(", ")})`,
+        `SELECT * FROM memories
+         WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+           AND id IN (${ids.map(() => "?").join(", ")})`,
+        now,
         ...ids,
       )
       .toArray()
       .map(toMemory);
   }
 
-  listActive(limit: number): MemoryRow[] {
+  listActive(limit: number, now = Date.now()): MemoryRow[] {
     return this.sql
-      .exec<MemoryDbRow>(`SELECT * FROM memories WHERE superseded_by IS NULL ORDER BY created_at DESC LIMIT ?`, limit)
+      .exec<MemoryDbRow>(
+        `SELECT * FROM memories
+         WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY created_at DESC LIMIT ?`,
+        now,
+        limit,
+      )
       .toArray()
       .map(toMemory);
   }
 
-  recentImportant(minImportance: number, limit: number): MemoryRow[] {
+  recentActive(limit: number, now = Date.now()): MemoryRow[] {
     return this.sql
       .exec<MemoryDbRow>(
-        `SELECT * FROM memories WHERE superseded_by IS NULL AND importance >= ?
-         ORDER BY updated_at DESC LIMIT ?`,
+        `SELECT * FROM memories
+         WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY updated_at DESC, id ASC LIMIT ?`,
+        now,
+        limit,
+      )
+      .toArray()
+      .map(toMemory);
+  }
+
+  recentImportant(minImportance: number, limit: number, now = Date.now()): MemoryRow[] {
+    return this.sql
+      .exec<MemoryDbRow>(
+        `SELECT * FROM memories
+         WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND importance >= ?
+         ORDER BY created_at ASC, id ASC LIMIT ?`,
+        now,
         minImportance,
         limit,
       )
@@ -255,8 +457,33 @@ export class MemoryStore {
       .map(toMemory);
   }
 
-  countActive(): number {
-    return this.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM memories WHERE superseded_by IS NULL`).one().n;
+  countActive(now = Date.now()): number {
+    return this.sql
+      .exec<{ n: number }>(
+        `SELECT count(*) AS n FROM memories WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)`,
+        now,
+      )
+      .one().n;
+  }
+
+  searchActiveMemories(terms: readonly string[], limit: number, now = Date.now()): MemoryRow[] {
+    const clean = [...new Set(terms.map((term) => term.trim().toLowerCase()).filter(Boolean))].slice(0, 10);
+    if (clean.length === 0) return [];
+    const patterns = clean.map((term) => `%${escapeLike(term)}%`);
+    const whereAny = patterns.map(() => `LOWER(text) LIKE ? ESCAPE '\\'`).join(" OR ");
+    const scoreExpr = patterns.map(() => `CASE WHEN LOWER(text) LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END`).join(" + ");
+    return this.sql
+      .exec<MemoryDbRow>(
+        `SELECT * FROM memories
+         WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND (${whereAny})
+         ORDER BY (${scoreExpr}) DESC, updated_at DESC LIMIT ?`,
+        now,
+        ...patterns,
+        ...patterns,
+        limit,
+      )
+      .toArray()
+      .map(toMemory);
   }
 
   addMemory(input: {
@@ -264,17 +491,26 @@ export class MemoryStore {
     kind: TiboMemoryKind;
     importance: number;
     sourceMessageIds: readonly string[];
+    source?: MemorySource;
+    eventDate?: string | null;
+    expiresAt?: number | null;
     at?: number;
   }): MemoryRow {
     const now = input.at ?? Date.now();
     const row = this.sql
       .exec<MemoryDbRow>(
-        `INSERT INTO memories (id, text, kind, importance, created_at, updated_at, source_message_ids)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        `INSERT INTO memories (
+           id, text, kind, importance, status, source, event_date, expires_at,
+           created_at, updated_at, source_message_ids
+         )
+         VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?) RETURNING *`,
         crypto.randomUUID(),
         input.text,
         input.kind,
-        Math.min(3, Math.max(1, Math.round(input.importance))),
+        clampImportance(input.importance),
+        input.source ?? "auto",
+        input.eventDate ?? null,
+        input.expiresAt ?? null,
         now,
         now,
         JSON.stringify(input.sourceMessageIds),
@@ -283,39 +519,119 @@ export class MemoryStore {
     return toMemory(row);
   }
 
-  supersede(ids: readonly string[], byId: string) {
-    for (const id of ids) {
-      this.sql.exec(
-        `UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ? AND superseded_by IS NULL AND id != ?`,
-        byId,
-        Date.now(),
+  updateMemory(id: string, patch: MemoryUpdatePatch): MemoryRow | null {
+    const existing = this.memory(id);
+    if (!existing || existing.status !== "active") return null;
+    const text = patch.text ?? existing.text;
+    const kind = patch.kind ?? existing.kind;
+    const importance = patch.importance !== undefined ? clampImportance(patch.importance) : existing.importance;
+    const source = patch.source ?? existing.source;
+    const eventDate = patch.eventDate !== undefined ? patch.eventDate : existing.eventDate;
+    const expiresAt = patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt;
+    const sources = patch.sourceMessageIds
+      ? [...new Set([...existing.sourceMessageIds, ...patch.sourceMessageIds])].slice(-20)
+      : existing.sourceMessageIds;
+    const needsReembed = text !== existing.text || kind !== existing.kind;
+    const row = this.sql
+      .exec<MemoryDbRow>(
+        `UPDATE memories
+         SET text = ?, kind = ?, importance = ?, source = ?, event_date = ?, expires_at = ?,
+             source_message_ids = ?, updated_at = ?,
+             embedding_model = CASE WHEN ? = 1 THEN NULL ELSE embedding_model END
+         WHERE id = ? AND status = 'active' RETURNING *`,
+        text,
+        kind,
+        importance,
+        source,
+        eventDate,
+        expiresAt,
+        JSON.stringify(sources),
+        patch.now ?? Date.now(),
+        needsReembed ? 1 : 0,
         id,
-        byId,
-      );
-    }
+      )
+      .toArray()[0];
+    return row ? toMemory(row) : null;
   }
 
-  confirmMemory(id: string, sourceMessageIds: readonly string[]) {
+  supersede(ids: readonly string[], byId: string, now = Date.now()): string[] {
+    const superseded: string[] = [];
+    for (const id of ids) {
+      const row = this.sql
+        .exec<{ id: string }>(
+          `UPDATE memories SET status = 'superseded', superseded_by = ?, updated_at = ?
+           WHERE id = ? AND status = 'active' AND id != ? RETURNING id`,
+          byId,
+          now,
+          id,
+          byId,
+        )
+        .toArray()[0];
+      if (row) superseded.push(row.id);
+    }
+    return superseded;
+  }
+
+  confirmMemory(
+    id: string,
+    sourceMessageIds: readonly string[],
+    options: { readonly expiresAt?: number | null; readonly now?: number } = {},
+  ): boolean {
     const memory = this.memory(id);
-    if (!memory) return;
+    if (!memory || memory.status !== "active") return false;
     const sources = [...new Set([...memory.sourceMessageIds, ...sourceMessageIds])].slice(-20);
+    const expiresAt = options.expiresAt !== undefined ? options.expiresAt : memory.expiresAt;
     this.sql.exec(
-      `UPDATE memories SET source_message_ids = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE memories SET source_message_ids = ?, expires_at = ?, updated_at = ? WHERE id = ? AND status = 'active'`,
       JSON.stringify(sources),
-      Date.now(),
+      expiresAt,
+      options.now ?? Date.now(),
       id,
     );
+    return true;
+  }
+
+  sweepExpired(now = Date.now()): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        `UPDATE memories SET status = 'expired', updated_at = ?
+         WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?
+         RETURNING id`,
+        now,
+        now,
+      )
+      .toArray()
+      .map((row) => row.id);
+  }
+
+  expireMemories(ids: readonly string[], now = Date.now()): string[] {
+    const expired: string[] = [];
+    for (const id of ids) {
+      const row = this.sql
+        .exec<{ id: string }>(
+          `UPDATE memories SET status = 'expired', updated_at = ?
+           WHERE id = ? AND status = 'active' AND source = 'auto' RETURNING id`,
+          now,
+          id,
+        )
+        .toArray()[0];
+      if (row) expired.push(row.id);
+    }
+    return expired;
   }
 
   deleteMemory(id: string) {
     this.sql.exec(`DELETE FROM memories WHERE id = ?`, id);
   }
 
-  memoriesToEmbed(limit: number): MemoryRow[] {
+  memoriesToEmbed(limit: number, now = Date.now()): MemoryRow[] {
     return this.sql
       .exec<MemoryDbRow>(
-        `SELECT * FROM memories WHERE superseded_by IS NULL AND (embedding_model IS NULL OR embedding_model != ?)
+        `SELECT * FROM memories
+         WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+           AND (embedding_model IS NULL OR embedding_model != ?)
          ORDER BY created_at LIMIT ?`,
+        now,
         EMBEDDING_MODEL,
         limit,
       )
@@ -327,49 +643,6 @@ export class MemoryStore {
     for (const id of ids) this.sql.exec(`UPDATE memories SET embedding_model = ? WHERE id = ?`, EMBEDDING_MODEL, id);
   }
 
-  addChunk(chunk: Chunk): string {
-    const id = crypto.randomUUID();
-    this.sql.exec(
-      `INSERT INTO message_chunks (id, from_seq, to_seq, day, started_at, ended_at, text) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      chunk.fromSeq,
-      chunk.toSeq,
-      chunk.day,
-      chunk.startedAt,
-      chunk.endedAt,
-      chunk.text,
-    );
-    return id;
-  }
-
-  chunks(ids: readonly string[]): ChunkRow[] {
-    if (ids.length === 0) return [];
-    return this.sql
-      .exec<{ id: string; day: string; started_at: number; text: string }>(
-        `SELECT id, day, started_at, text FROM message_chunks WHERE id IN (${ids.map(() => "?").join(", ")})`,
-        ...ids,
-      )
-      .toArray()
-      .map((row) => ({ id: row.id, day: row.day, startedAt: row.started_at, text: row.text }));
-  }
-
-  chunksToEmbed(limit: number): ChunkRow[] {
-    return this.sql
-      .exec<{ id: string; day: string; started_at: number; text: string }>(
-        `SELECT id, day, started_at, text FROM message_chunks
-         WHERE embedding_model IS NULL OR embedding_model != ? ORDER BY from_seq LIMIT ?`,
-        EMBEDDING_MODEL,
-        limit,
-      )
-      .toArray()
-      .map((row) => ({ id: row.id, day: row.day, startedAt: row.started_at, text: row.text }));
-  }
-
-  markChunksEmbedded(ids: readonly string[]) {
-    for (const id of ids)
-      this.sql.exec(`UPDATE message_chunks SET embedding_model = ? WHERE id = ?`, EMBEDDING_MODEL, id);
-  }
-
   allVectorIds(): string[] {
     return [
       ...this.sql
@@ -377,25 +650,34 @@ export class MemoryStore {
         .toArray()
         .map((row) => memoryVectorId(row.id)),
       ...this.sql
-        .exec<{ id: string }>(`SELECT id FROM message_chunks`)
+        .exec<{ period_start: string }>(`SELECT period_start FROM summaries WHERE level = 'day'`)
         .toArray()
-        .map((row) => chunkVectorId(row.id)),
+        .map((row) => summaryVectorId(row.period_start)),
     ];
   }
 
-  stats() {
+  stats(now = Date.now()) {
     const count = (query: string, ...params: unknown[]) => this.sql.exec<{ n: number }>(query, ...params).one().n;
     return {
-      memories: count(`SELECT count(*) AS n FROM memories WHERE superseded_by IS NULL`),
-      superseded: count(`SELECT count(*) AS n FROM memories WHERE superseded_by IS NOT NULL`),
-      chunks: count(`SELECT count(*) AS n FROM message_chunks`),
+      memories: count(
+        `SELECT count(*) AS n FROM memories WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)`,
+        now,
+      ),
+      superseded: count(`SELECT count(*) AS n FROM memories WHERE status = 'superseded'`),
+      expired: count(
+        `SELECT count(*) AS n FROM memories WHERE status = 'expired' OR (status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?)`,
+        now,
+      ),
       unembedded:
         count(
-          `SELECT count(*) AS n FROM memories WHERE superseded_by IS NULL AND (embedding_model IS NULL OR embedding_model != ?)`,
+          `SELECT count(*) AS n FROM memories
+           WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+             AND (embedding_model IS NULL OR embedding_model != ?)`,
+          now,
           EMBEDDING_MODEL,
         ) +
         count(
-          `SELECT count(*) AS n FROM message_chunks WHERE embedding_model IS NULL OR embedding_model != ?`,
+          `SELECT count(*) AS n FROM summaries WHERE level = 'day' AND (embedding_model IS NULL OR embedding_model != ?)`,
           EMBEDDING_MODEL,
         ),
       summaries: Object.fromEntries(
@@ -408,6 +690,347 @@ export class MemoryStore {
   }
 
   clear() {
-    this.sql.exec(`DELETE FROM summaries; DELETE FROM memories; DELETE FROM message_chunks; DELETE FROM memory_state;`);
+    this.sql.exec(`DELETE FROM summaries; DELETE FROM memories; DELETE FROM memory_state;`);
   }
+}
+
+// ─── 3-phase checkout / commit / embed bookends (used by stateless memory pipeline) ─────────────
+
+export type MemoryJobTrigger = "turn" | "idle" | "daily" | "continue" | "forget";
+
+export interface MemoryCheckoutInput {
+  readonly leaseId: string;
+  readonly trigger: MemoryJobTrigger;
+  readonly now: number;
+  readonly cap: { readonly modelCalls: number; readonly embeddings: number };
+  readonly scrubDays?: readonly string[];
+  readonly forgottenText?: string;
+}
+
+export interface MemoryWorkPlan {
+  readonly leaseId: string;
+  readonly leaseUntil: number;
+  readonly trigger: MemoryJobTrigger;
+  readonly now: number;
+  readonly timeZone: string;
+  readonly firstName: string;
+  readonly today: string;
+  readonly budget: { readonly modelCalls: number; readonly embeddings: number };
+  readonly watermarks: {
+    readonly extractedSeq: number;
+    readonly summarizedSeq: number;
+    readonly lastConsolidatedAt: number | null;
+  };
+  readonly expiredVectorIds: readonly string[];
+  readonly pendingFiles: readonly (StoredAttachment & { readonly messageId: string; readonly messageBody: string })[];
+  readonly extractMessages: readonly (TiboMessage & { readonly seq: number })[];
+  readonly unsummarizedMessages: readonly (TiboMessage & { readonly seq: number })[];
+  readonly dirtyRollups: readonly string[];
+  readonly activeCount: number;
+  readonly activeMemories: readonly MemoryRow[];
+  readonly recentMemories: readonly MemoryRow[];
+  readonly unembeddedMemories: readonly MemoryRow[];
+  readonly unembeddedSummaries: readonly SummaryRow[];
+  readonly scrubDays: readonly string[];
+  readonly forgottenText?: string;
+}
+
+export type MemoryCheckoutResult =
+  | { readonly ok: true; readonly plan: MemoryWorkPlan }
+  | { readonly ok: false; readonly skipped: "busy" | "nothing" | "budget" };
+
+export interface MemoryCommitDelta {
+  readonly now?: number;
+  readonly today?: string;
+  readonly fileNotes?: readonly {
+    readonly id: string;
+    readonly result: { readonly note: string; readonly memorable: boolean } | null;
+    readonly skip?: boolean;
+  }[];
+  readonly adds?: readonly {
+    readonly text: string;
+    readonly kind: TiboMemoryKind;
+    readonly importance: number;
+    readonly sourceMessageIds: readonly string[];
+    readonly source?: MemorySource;
+    readonly eventDate?: string | null;
+    readonly expiresAt?: number | null;
+    readonly at?: number;
+  }[];
+  readonly updates?: readonly {
+    readonly id: string;
+    readonly text?: string;
+    readonly kind?: TiboMemoryKind;
+    readonly importance?: number;
+    readonly eventDate?: string | null;
+    readonly expiresAt?: number | null;
+    readonly sourceMessageIds?: readonly string[];
+  }[];
+  readonly supersedes?: readonly {
+    readonly targetIds: readonly string[];
+    readonly text: string;
+    readonly kind: TiboMemoryKind;
+    readonly importance: number;
+    readonly sourceMessageIds: readonly string[];
+    readonly eventDate?: string | null;
+    readonly expiresAt?: number | null;
+    readonly at?: number;
+  }[];
+  readonly confirms?: readonly {
+    readonly id: string;
+    readonly sourceMessageIds: readonly string[];
+    readonly expiresAt?: number | null;
+  }[];
+  readonly expireIds?: readonly string[];
+  readonly summaries?: readonly {
+    readonly level: SummaryLevel;
+    readonly periodStart: string;
+    readonly text: string;
+    readonly throughMessageId: string;
+    readonly throughSeq: number;
+  }[];
+  readonly addDirtyRollups?: readonly string[];
+  readonly clearDirtyRollups?: readonly string[];
+  readonly extractedSeq?: number;
+  readonly summarizedSeq?: number;
+  readonly lastConsolidatedAt?: number;
+  readonly spent?: { readonly modelCalls: number; readonly embeddings: number };
+}
+
+export type MemoryCommitResult =
+  | {
+      readonly ok: true;
+      readonly upsertMemories: readonly MemoryRow[];
+      readonly upsertSummaries: readonly SummaryRow[];
+      readonly deleteVectorIds: readonly string[];
+    }
+  | { readonly ok: false; readonly reason: "lease_lost" };
+
+export function memoryCheckout(
+  deps: { readonly store: MemoryStore; readonly thread: Thread; readonly files: AttachmentStore },
+  input: MemoryCheckoutInput,
+): MemoryCheckoutResult {
+  const { store, thread, files } = deps;
+  if (!store.acquireLease(input.leaseId, input.now, JOB_LEASE_MS)) {
+    return { ok: false, skipped: "busy" };
+  }
+
+  const expiredIds = store.sweepExpired(input.now);
+  const expiredVectorIds = expiredIds.map(memoryVectorId);
+
+  const timeZone = store.get("time_zone") ?? "UTC";
+  const firstName = store.get("first_name") ?? "the user";
+  const today = dayIn(timeZone, new Date(input.now));
+  const budget = store.budgetRemaining(today, input.cap);
+
+  // Defense in depth: never let files on flagged messages enter noting or extraction.
+  const rawPending = files.pendingNotes(CHECKOUT_PENDING_FILES * 2);
+  const pendingFiles: (StoredAttachment & { readonly messageId: string; readonly messageBody: string })[] = [];
+  for (const stored of rawPending) {
+    const message = thread.get(stored.messageId);
+    if (!message || message.flagged) {
+      files.skipNote(stored.attachment.id);
+      continue;
+    }
+    if (pendingFiles.length < CHECKOUT_PENDING_FILES) {
+      pendingFiles.push({ ...stored, messageBody: message.body.trim() });
+    }
+  }
+
+  const extractedSeq = store.getNumber("extracted_seq");
+  const summarizedSeq = store.getNumber("summarized_seq");
+  const lastConsolidatedRaw = store.get("last_consolidated_at");
+  const lastConsolidatedAt = lastConsolidatedRaw === null ? null : Number(lastConsolidatedRaw);
+
+  const readForExtract = thread.after(extractedSeq, EXTRACT_MAX);
+  const waitingIndex = readForExtract.findIndex((message) => {
+    if (message.flagged || !message.attachments || message.attachments.length === 0) return false;
+    return [...files.notes(message.attachments.map((attachment) => attachment.id)).values()].some(
+      (note) => note.pending,
+    );
+  });
+  const extractMessages = waitingIndex === -1 ? readForExtract : readForExtract.slice(0, waitingIndex);
+  const unsummarizedMessages = thread.after(summarizedSeq, 600);
+  const dirtyRollups = [...store.dirtyRollups()].sort();
+
+  const activeCount = store.countActive(input.now);
+  const activeMemories = activeCount <= CHECKOUT_INLINE_LIMIT ? store.listActive(CHECKOUT_INLINE_LIMIT, input.now) : [];
+  const recentMemories = store.recentActive(CHECKOUT_RECENT_LIMIT, input.now);
+  const unembeddedMemories = store.memoriesToEmbed(50, input.now);
+  const unembeddedSummaries = store.summariesToEmbed(50);
+  const scrubDays = input.scrubDays ?? [];
+
+  const hasWork =
+    expiredVectorIds.length > 0 ||
+    pendingFiles.length > 0 ||
+    extractMessages.length > 0 ||
+    unsummarizedMessages.length > 0 ||
+    dirtyRollups.length > 0 ||
+    unembeddedMemories.length > 0 ||
+    unembeddedSummaries.length > 0 ||
+    scrubDays.length > 0 ||
+    input.trigger === "daily";
+
+  if (!hasWork) {
+    store.releaseLease(input.leaseId);
+    return { ok: false, skipped: "nothing" };
+  }
+
+  if (expiredVectorIds.length === 0 && budget.modelCalls <= 0 && budget.embeddings <= 0) {
+    store.releaseLease(input.leaseId);
+    return { ok: false, skipped: "budget" };
+  }
+
+  return {
+    ok: true,
+    plan: {
+      leaseId: input.leaseId,
+      leaseUntil: input.now + JOB_LEASE_MS,
+      trigger: input.trigger,
+      now: input.now,
+      timeZone,
+      firstName,
+      today,
+      budget,
+      watermarks: { extractedSeq, summarizedSeq, lastConsolidatedAt },
+      expiredVectorIds,
+      pendingFiles,
+      extractMessages,
+      unsummarizedMessages,
+      dirtyRollups,
+      activeCount,
+      activeMemories,
+      recentMemories,
+      unembeddedMemories,
+      unembeddedSummaries,
+      scrubDays,
+      ...(input.forgottenText !== undefined ? { forgottenText: input.forgottenText } : {}),
+    },
+  };
+}
+
+export function memoryCommit(
+  deps: { readonly store: MemoryStore; readonly files?: AttachmentStore },
+  leaseId: string,
+  delta: MemoryCommitDelta,
+): MemoryCommitResult {
+  const { store, files } = deps;
+  const now = delta.now ?? Date.now();
+  if (!store.hasLease(leaseId, now)) return { ok: false, reason: "lease_lost" };
+
+  if (files && delta.fileNotes) {
+    for (const entry of delta.fileNotes) {
+      if (entry.skip) files.skipNote(entry.id);
+      else files.saveNote(entry.id, entry.result);
+    }
+  }
+
+  const upsertMemories: MemoryRow[] = [];
+  const upsertSummaries: SummaryRow[] = [];
+  const deleteVectorIds: string[] = [];
+
+  for (const add of delta.adds ?? []) {
+    upsertMemories.push(store.addMemory({ ...add, at: add.at ?? now }));
+  }
+
+  for (const update of delta.updates ?? []) {
+    const existing = store.memory(update.id);
+    // Skip targets deleted/deactivated during Phase 2, and never auto-overwrite user_edit wording.
+    if (!existing || existing.status !== "active" || existing.source === "user_edit") continue;
+    const updated = store.updateMemory(update.id, {
+      ...(update.text !== undefined ? { text: update.text } : {}),
+      ...(update.kind !== undefined ? { kind: update.kind } : {}),
+      ...(update.importance !== undefined ? { importance: update.importance } : {}),
+      ...(update.eventDate !== undefined ? { eventDate: update.eventDate } : {}),
+      ...(update.expiresAt !== undefined ? { expiresAt: update.expiresAt } : {}),
+      ...(update.sourceMessageIds !== undefined ? { sourceMessageIds: update.sourceMessageIds } : {}),
+      now,
+    });
+    if (updated) upsertMemories.push(updated);
+  }
+
+  for (const sup of delta.supersedes ?? []) {
+    // Skip any supersede whose target row was deleted by the user while Phase 2 was running.
+    const activeTargets = store.activeMemories(sup.targetIds, now);
+    if (sup.targetIds.length > 0 && activeTargets.length !== new Set(sup.targetIds).size) continue;
+    const replacement = store.addMemory({
+      text: sup.text,
+      kind: sup.kind,
+      importance: sup.importance,
+      sourceMessageIds: sup.sourceMessageIds,
+      eventDate: sup.eventDate ?? null,
+      expiresAt: sup.expiresAt ?? null,
+      at: sup.at ?? now,
+    });
+    upsertMemories.push(replacement);
+    const superseded = store.supersede(
+      activeTargets.map((row) => row.id),
+      replacement.id,
+      now,
+    );
+    for (const id of superseded) deleteVectorIds.push(memoryVectorId(id));
+  }
+
+  for (const confirm of delta.confirms ?? []) {
+    store.confirmMemory(confirm.id, confirm.sourceMessageIds, {
+      ...(confirm.expiresAt !== undefined ? { expiresAt: confirm.expiresAt } : {}),
+      now,
+    });
+  }
+
+  if (delta.expireIds && delta.expireIds.length > 0) {
+    for (const id of store.expireMemories(delta.expireIds, now)) {
+      deleteVectorIds.push(memoryVectorId(id));
+    }
+  }
+
+  for (const summary of delta.summaries ?? []) {
+    store.saveSummary({ ...summary, now });
+    if (summary.level === "day") {
+      const saved = store.summary("day", summary.periodStart);
+      if (saved) upsertSummaries.push(saved);
+    }
+  }
+
+  if (delta.addDirtyRollups?.length || delta.clearDirtyRollups?.length) {
+    const dirty = store.dirtyRollups();
+    for (const key of delta.clearDirtyRollups ?? []) dirty.delete(key);
+    for (const key of delta.addDirtyRollups ?? []) dirty.add(key);
+    store.setDirtyRollups(dirty);
+  }
+
+  // Watermarks advance monotonically so a stale slice can never rewind progress.
+  if (delta.extractedSeq !== undefined && delta.extractedSeq > store.getNumber("extracted_seq")) {
+    store.set("extracted_seq", delta.extractedSeq);
+  }
+  if (delta.summarizedSeq !== undefined && delta.summarizedSeq > store.getNumber("summarized_seq")) {
+    store.set("summarized_seq", delta.summarizedSeq);
+  }
+  if (delta.lastConsolidatedAt !== undefined) {
+    const prev = store.get("last_consolidated_at");
+    if (prev === null || delta.lastConsolidatedAt > Number(prev)) {
+      store.set("last_consolidated_at", delta.lastConsolidatedAt);
+    }
+  }
+
+  if (delta.spent) {
+    const timeZone = store.get("time_zone") ?? "UTC";
+    const today = delta.today ?? dayIn(timeZone, new Date(now));
+    store.recordSpend(delta.spent, today);
+  }
+
+  store.releaseLease(leaseId);
+  return { ok: true, upsertMemories, upsertSummaries, deleteVectorIds };
+}
+
+export function memoryMarkEmbedded(
+  store: MemoryStore,
+  input: { readonly memoryIds?: readonly string[]; readonly summaryDays?: readonly string[] },
+) {
+  if (input.memoryIds && input.memoryIds.length > 0) store.markMemoriesEmbedded(input.memoryIds);
+  if (input.summaryDays && input.summaryDays.length > 0) store.markSummariesEmbedded(input.summaryDays);
+}
+
+export function memoryReleaseLease(store: MemoryStore, leaseId: string): boolean {
+  return store.releaseLease(leaseId);
 }

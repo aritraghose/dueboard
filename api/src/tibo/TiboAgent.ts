@@ -440,7 +440,9 @@ export class TiboAgent extends Agent<AgentEnv> {
     }
     if (route[0] === TIBO_MEMORIES_PATH && route.length === 2 && request.method === "DELETE") {
       const memory = this.memory.memory(route[1]!);
-      if (!memory || memory.supersededBy !== null) return Response.json({ error: "Not found" }, { status: 404 });
+      const expired = memory?.expiresAt !== null && memory !== null && memory.expiresAt <= Date.now();
+      if (!memory || memory.status !== "active" || expired)
+        return Response.json({ error: "Not found" }, { status: 404 });
       await deleteMemories(this.env, this.memory, [memory.id]);
       return Response.json({ ok: true });
     }
@@ -571,7 +573,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         })),
         memories: this.memory.listActive(200),
         superseded: this.ctx.storage.sql
-          .exec(`SELECT id, text, superseded_by FROM memories WHERE superseded_by IS NOT NULL`)
+          .exec(`SELECT id, text, superseded_by FROM memories WHERE status = 'superseded'`)
           .toArray(),
       });
     }
@@ -847,7 +849,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       if (this.thread.countAfter(this.memory.getNumber("summarized_seq")) > 0) {
         const last = this.thread.latest(1).messages[0];
         const settle = (last?.createdAt ?? Date.now()) + SETTLE_MS + 60_000;
-        const unread = Math.min(this.memory.getNumber("chunked_seq"), this.memory.getNumber("extracted_seq"));
+        const unread = this.memory.getNumber("extracted_seq");
         // The settle run schedules dayEnd itself if summaries are still owed.
         if (settle > Date.now() && this.thread.countAfter(unread) > 0) {
           return { delaySeconds: (settle - Date.now()) / 1000, reason: "settle" };
@@ -1212,11 +1214,11 @@ export class TiboAgent extends Agent<AgentEnv> {
         hasPendingFiles: this.files.pendingNotes(1).length > 0,
         unextracted: this.thread.countAfter(this.memory.getNumber("extracted_seq")),
         unsummarized: this.thread.countAfter(this.memory.getNumber("summarized_seq")),
-        unchunked: this.thread.countAfter(this.memory.getNumber("chunked_seq")),
+        unchunked: 0,
         hasPastDayUnsummarized:
           firstUnsummarized !== undefined && dayIn(timeZone, new Date(firstUnsummarized.createdAt)) < today,
         hasDirtyRollups: this.memory.dirtyRollups().size > 0,
-        hasUnembedded: this.memory.chunksToEmbed(1).length > 0 || this.memory.memoriesToEmbed(1).length > 0,
+        hasUnembedded: this.memory.memoriesToEmbed(1).length > 0 || this.memory.summariesToEmbed(1).length > 0,
       },
       MEMORY_JOB_DELAY_S,
     );

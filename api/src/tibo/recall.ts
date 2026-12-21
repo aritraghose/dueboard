@@ -142,7 +142,7 @@ export async function searchConversation(
 ) {
   const from = input.from ? startOfDayIn(ctx.timeZone, input.from) : undefined;
   const to = input.to ? startOfDayIn(ctx.timeZone, addDays(input.to, 1)) : undefined;
-  const filter = (type: "memory" | "message"): VectorizeVectorMetadataFilter =>
+  const filter = (type: "memory" | "summary"): VectorizeVectorMetadataFilter =>
     from !== undefined || to !== undefined
       ? { type, created_at: { $gte: from ?? 0, $lt: to ?? Number.MAX_SAFE_INTEGER } }
       : { type };
@@ -154,16 +154,18 @@ export async function searchConversation(
   let memories: MemoryRow[] = [];
   try {
     const vector = await embedQuery(ctx.env, input.query, { userId: ctx.userId, purpose: "recall" });
-    const [chunks, facts] = await Promise.all([
-      ctx.env.MEMORY.query(vector, { namespace: ctx.userId, topK: 6, filter: filter("message") }),
+    const [summaries, facts] = await Promise.all([
+      ctx.env.MEMORY.query(vector, { namespace: ctx.userId, topK: 6, filter: filter("summary") }),
       ctx.env.MEMORY.query(vector, { namespace: ctx.userId, topK: 4, filter: filter("memory") }),
     ]);
-    const chunkIds = chunks.matches
+    const summaryDays = summaries.matches
       .filter((found) => found.score >= RELEVANT_SCORE)
       .map((found) => parseVectorId(found.id))
-      .filter((parsed) => parsed?.type === "message")
+      .filter((parsed) => parsed?.type === "summary")
       .map((parsed) => parsed!.id);
-    meaning = ctx.store.chunks(chunkIds).map((chunk) => ({ day: chunk.day, text: truncateToTokens(chunk.text, 140) }));
+    meaning = ctx.store
+      .summariesByPeriods("day", summaryDays)
+      .map((summary) => ({ day: summary.periodStart, text: truncateToTokens(summary.text, 140) }));
     memories = ctx.store.activeMemories(
       facts.matches
         .filter((found) => found.score >= RELATED_SCORE)
