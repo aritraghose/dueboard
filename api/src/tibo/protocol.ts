@@ -14,6 +14,8 @@ export interface TiboMessage {
   readonly confirm?: TiboConfirm;
   readonly relay?: TiboRelayCard;
   readonly attachments?: readonly TiboAttachment[];
+  /** The safety check flagged it: its text and files never go back to the model. */
+  readonly flagged?: boolean;
 }
 
 export type TiboAttachmentKind = "image" | "pdf" | "text" | "document" | "other";

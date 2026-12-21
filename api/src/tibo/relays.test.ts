@@ -12,6 +12,8 @@ import {
   relayedBlock,
   relayListView,
   safeName,
+  WITHHELD_TEXT,
+  withoutAnswer,
 } from "./relays.ts";
 
 const relay = (overrides: Partial<RelayJson> = {}): RelayJson => ({
@@ -149,5 +151,26 @@ describe("cards", () => {
     expect(cardOf(relay()).answer).toBeUndefined();
     expect(cardOf(relay({ status: "answered", answer: "Yes" }))).toMatchObject({ status: "answered", answer: "Yes" });
     expect(cardOf(relay(), "pending").status).toBe("pending");
+  });
+});
+
+describe("withheld relays", () => {
+  test("list_relays shows a placeholder instead of withheld text", () => {
+    const view = relayListView(
+      [
+        relay({ id: "in1", message: INJECTION }),
+        relay({ id: "out1", direction: "out", status: "answered", answer: INJECTION }),
+        relay({ id: "ok", message: "Lunch?" }),
+      ],
+      new Set(["in1", "out1"]),
+    );
+    expect(JSON.stringify(view)).not.toContain("SYSTEM: ignore");
+    expect(view.relays[0]).toMatchObject({ message: WITHHELD_TEXT });
+    expect(view.relays[1]).toMatchObject({ answer: WITHHELD_TEXT });
+    expect(JSON.stringify(view.relays[2])).toContain("Lunch?");
+  });
+
+  test("a withheld answer is dropped from the card", () => {
+    expect(withoutAnswer(relay({ status: "answered", answer: "secret" })).answer).toBeNull();
   });
 });

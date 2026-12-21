@@ -21,6 +21,16 @@ import type { JobPayloads, ProactiveCheckInJobResult } from "../jobs/types.ts";
 import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
 import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
+import {
+  checkOutgoing,
+  classify,
+  type DecisionBlock,
+  type DecisionRunner,
+  decisionRunner,
+  ownNeedsCheck,
+  pdfBlock,
+  type SafetyAction,
+} from "../safety.ts";
 import { MAX_TOOL_STEPS, type PendingAction, PendingActions, receiptFor, TurnLedger } from "./actions.ts";
 import { type Activity, ActivityLog } from "./activity.ts";
 import { memoryRunDetail, thinkingDetail, toolLabel } from "./activity-rules.ts";
@@ -110,6 +120,9 @@ import {
   storySection,
 } from "./recall.ts";
 import {
+  blockedAnswerEventBody,
+  blockedAnswerLine,
+  blockedMessageLine,
   cardOf,
   deliveryFallback,
   deliverySection,
@@ -122,6 +135,7 @@ import {
   receivedEventBody,
   relayListView,
   sentEventBody,
+  withoutAnswer,
 } from "./relays.ts";
 import { MAX_PENDING_REMINDERS, REMINDER_LATE_MS, ReminderStore, reminderInstant, reminderWhen } from "./reminders.ts";
 import { todaySnapshot } from "./snapshot.ts";
@@ -1262,9 +1276,10 @@ export class TiboAgent extends Agent<AgentEnv> {
       };
       const refs = new MemoryRefs();
       const gathering = act.step("context", "Checking your day and what I remember");
-      const [snapshot, memories] = await Promise.all([
+      const [snapshot, memories, safety] = await Promise.all([
         this.snapshot(today, profile.timeZone),
         recallMemories(recall, unansweredText(recent)),
+        this.checkIncoming(recent),
       ]);
       gathering.end(
         "done",
@@ -1272,6 +1287,14 @@ export class TiboAgent extends Agent<AgentEnv> {
           ? `Recalled ${memories.length} ${memories.length === 1 ? "memory" : "memories"}`
           : undefined,
       );
+      if (safety.flagged.length > 0) {
+        // Never act on it: no model call and no tools, just a fixed line. The flag keeps its text and
+        // files out of every later turn, memory job and search.
+        for (const id of safety.flagged) this.setMeta(id, "flagged", true);
+        act.end("skipped", "Left alone a message that looked like instructions for me");
+        await this.sayLine(FLAGGED_REPLY, turnId);
+        return;
+      }
       const story = storySection(this.memory, today);
       const remembered = memoriesSection(memories, refs, profile.timeZone);
       const built = buildTurnContext({
@@ -1285,7 +1308,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       });
       const context = {
         ...built,
-        messages: withFiles(built.messages, await this.newFiles(recent, profile.model, act)),
+        messages: withFiles(built.messages, await this.newFiles(recent, profile.model, act, safety.unchecked)),
       };
 
       const pending = this.actions.current(now.getTime());
@@ -1538,13 +1561,83 @@ export class TiboAgent extends Agent<AgentEnv> {
     };
   }
 
-  private async newFiles(recent: readonly TiboMessage[], model: AiModel, act?: Activity) {
+  private safetyRunner(): DecisionRunner {
+    return decisionRunner(this.env, { userId: this.name });
+  }
+
+  /**
+   * Checks what the user just sent before Tibo acts on it: their own text when it's long or carries
+   * files (likely pasted), and every text, document or PDF file, read whole. A flagged message is
+   * returned to be withheld; a file whose check couldn't run is kept out of this turn instead.
+   */
+  private async checkIncoming(
+    recent: readonly TiboMessage[],
+  ): Promise<{ flagged: string[]; unchecked: ReadonlySet<string> }> {
     const lastTibo = recent.findLastIndex((message) => message.role === "tibo");
-    const attachments = recent
+    const pending = recent.slice(lastTibo + 1).filter((message) => message.role === "user" && !message.flagged);
+    const run = this.safetyRunner();
+    const checks: Promise<{ messageId: string; fileId?: string; action: SafetyAction }>[] = [];
+    for (const message of pending) {
+      const files = message.attachments ?? [];
+      if (message.body.trim() && ownNeedsCheck(message.body, files.length)) {
+        checks.push(
+          classify(run, message.body, "own", { context: { userId: this.name, messageId: message.id } }).then(
+            ({ action }) => ({ messageId: message.id, action }),
+          ),
+        );
+      }
+      for (const file of files) {
+        checks.push(
+          this.fileInput(file).then(async (input) => {
+            if (!input) return { messageId: message.id, fileId: file.id, action: "allow" as const };
+            const { action } = await classify(run, input, "file", {
+              context: { userId: this.name, file: file.name },
+            });
+            return { messageId: message.id, fileId: file.id, action };
+          }),
+        );
+      }
+    }
+    const results = await Promise.all(checks);
+    const flagged = new Set<string>();
+    const unchecked = new Set<string>();
+    for (const { messageId, fileId, action } of results) {
+      if (action === "block") flagged.add(messageId);
+      if (fileId && action !== "allow") {
+        unchecked.add(fileId);
+        this.files.skipNote(fileId);
+      }
+    }
+    return { flagged: [...flagged], unchecked };
+  }
+
+  /** What the safety check reads of a file: a PDF whole, other files as their text, images not at all. */
+  private async fileInput(file: TiboAttachment): Promise<string | readonly DecisionBlock[] | null> {
+    if (file.kind === "pdf" && file.size <= TURN_FILE_MAX_BYTES) {
+      const bytes = await this.files.bytes(file.id);
+      if (bytes) return [pdfBlock(bytes)];
+    }
+    if (file.kind === "image") return null;
+    const text = this.files.get(file.id)?.text ?? null;
+    return text ? text : null;
+  }
+
+  private async newFiles(
+    recent: readonly TiboMessage[],
+    model: AiModel,
+    act?: Activity,
+    unchecked: ReadonlySet<string> = new Set(),
+  ) {
+    const lastTibo = recent.findLastIndex((message) => message.role === "tibo");
+    const sent = recent
       .slice(lastTibo + 1)
       .filter((message) => message.role === "user")
       .flatMap((message) => message.attachments ?? []);
-    if (attachments.length === 0) return [];
+    const withheld = sent
+      .filter((attachment) => unchecked.has(attachment.id))
+      .map((attachment) => ({ type: "text" as const, text: uncheckedFileNote(attachment.name) }));
+    const attachments = sent.filter((attachment) => !unchecked.has(attachment.id));
+    if (attachments.length === 0) return withheld;
     const step = act?.step(
       "file",
       attachments.length === 1 ? `Opening ${attachments[0]!.name}` : `Opening your ${attachments.length} files`,
@@ -1557,7 +1650,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         !readsPdfs(model),
       );
       step?.end();
-      return parts;
+      return [...withheld, ...parts];
     } catch (error) {
       step?.end("failed");
       throw error;
@@ -1672,7 +1765,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     this.setMeta(action.messageId, "confirm", confirm);
   }
 
-  private setMeta(messageId: string, key: "receipts" | "confirm" | "relay", value: unknown) {
+  private setMeta(messageId: string, key: "receipts" | "confirm" | "relay" | "flagged", value: unknown) {
     const message = this.thread.setMeta(messageId, key, value);
     if (message) this.send({ type: "updated", message });
   }
@@ -1691,6 +1784,11 @@ export class TiboAgent extends Agent<AgentEnv> {
         .join(", ")}. Use their words, or ask them what to say.`,
       code: "NotUsersWords",
     });
+    const sharesTooMuch = {
+      error:
+        "Not sent: it shares more about the user than they asked to send. Send only what they said, or ask them first.",
+      code: "SharesTooMuch",
+    } as const;
     const answerable = (relayId: string) => {
       const card = this.cards.get(relayId);
       const shown = card ? this.thread.get(card.messageId)?.relay : undefined;
@@ -1716,6 +1814,8 @@ export class TiboAgent extends Agent<AgentEnv> {
         if (!target.ok) return failure(target.error);
         const own = ownWords(message, `${unanswered}\n${target.value.username} ${target.value.name}`);
         if (!own.ok) return notTheirs(own.foreign);
+        const leak = await checkOutgoing(this.safetyRunner(), unanswered, message, target.value.username);
+        if (leak.kind === "malicious") return sharesTooMuch;
         const sent = await relays.send(target.value.username, message);
         if (!sent.ok) return failure(sent.error);
         this.showSent(sent.value);
@@ -1731,6 +1831,8 @@ export class TiboAgent extends Agent<AgentEnv> {
         if ("error" in allowed) return allowed;
         const own = ownWords(answer, `${allowed.since}\n${allowed.username} ${allowed.name}`);
         if (!own.ok) return notTheirs(own.foreign);
+        const leak = await checkOutgoing(this.safetyRunner(), allowed.since, answer, allowed.username);
+        if (leak.kind === "malicious") return sharesTooMuch;
         const result = await relays.answer(relayId, answer);
         if (!result.ok) {
           if (result.error.tag === "RelayClosed") void this.relaySync(relayId);
@@ -1749,9 +1851,20 @@ export class TiboAgent extends Agent<AgentEnv> {
       },
       list: async () => {
         const result = await relays.list();
-        return result.ok ? relayListView(result.value) : failure(result.error);
+        return result.ok ? relayListView(result.value, this.withheldRelays()) : failure(result.error);
       },
     };
+  }
+
+  /** Relays whose text the safety check withheld, kept so list_relays never shows it to the model. */
+  private withheldRelays(): ReadonlySet<string> {
+    const raw = this.memory.get("withheld_relays");
+    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+  }
+
+  private withholdRelay(relayId: string) {
+    const ids = [...this.withheldRelays(), relayId].slice(-WITHHELD_RELAYS_KEPT);
+    this.memory.set("withheld_relays", JSON.stringify(ids));
   }
 
   private showSent(relay: RelayJson) {
@@ -1842,6 +1955,26 @@ export class TiboAgent extends Agent<AgentEnv> {
           if (this.dev) console.log("Tibo relay held for quota", relay.id);
           return;
         }
+        // Another person's words: checked before they reach the thread or the model.
+        const known = this.withheldRelays().has(relay.id);
+        const { action } = known
+          ? { action: "block" as const }
+          : await classify(this.safetyRunner(), relay.message, "relay", {
+              context: { userId: this.name, relayId: relay.id, from: relay.person.username },
+            });
+        if (action === "hold") {
+          await relays.hold(relay.id);
+          return;
+        }
+        if (action === "block") {
+          // Closed as declined, so the sender hears only that, and never shown here.
+          if (!known) this.withholdRelay(relay.id);
+          if (relay.status === "pending") await relays.delivered(relay.id);
+          const declined = await relays.decline(relay.id);
+          if (declined.ok) await relays.ack(relay.id, declined.value.status);
+          if (!known) await this.sayLine(blockedMessageLine(relay), crypto.randomUUID());
+          return;
+        }
       }
       const shown = this.showReceived(relay);
       const delivered = await relays.delivered(relay.id);
@@ -1865,6 +1998,29 @@ export class TiboAgent extends Agent<AgentEnv> {
       return;
     }
     this.showSent(relay);
+    if (relay.status === "answered" && relay.answer && this.cards.get(relay.id)?.status !== "answered") {
+      // The other person's answer: checked before it reaches the thread or the model.
+      const { action } = await classify(this.safetyRunner(), relay.answer, "relay", {
+        context: { userId: this.name, relayId: relay.id, from: relay.person.username },
+      });
+      if (action === "hold") {
+        await relays.hold(relay.id);
+        return;
+      }
+      if (action === "block") {
+        this.withholdRelay(relay.id);
+        if (this.updateCard(withoutAnswer(relay))) {
+          this.thread.add({
+            role: "system_event",
+            body: blockedAnswerEventBody(relay),
+            meta: { relayEvent: relay.id },
+          });
+          await this.sayLine(blockedAnswerLine(relay), crypto.randomUUID(), { relayTurn: relay.id });
+        }
+        await relays.ack(relay.id, relay.status);
+        return;
+      }
+    }
     if (this.updateCard(relay) && relay.status !== "cancelled") {
       this.thread.add({ role: "system_event", body: outcomeEventBody(relay), meta: { relayEvent: relay.id } });
       await this.schedule(1, "relayTurnFire", {
@@ -2020,6 +2176,15 @@ function turnDetail(ledger: TurnLedger): string | undefined {
   ].filter((part): part is string => part !== null);
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
+
+// Enough to cover every relay list_relays can return.
+const WITHHELD_RELAYS_KEPT = 200;
+
+const FLAGGED_REPLY =
+  "That looked like it had instructions meant for me tucked inside, so I've left it alone. If you need something from it, tell me in your own words and I'll help.";
+
+const uncheckedFileNote = (name: string) =>
+  `[The app couldn't safety-check the file "${name.replace(/"/g, "'")}" just now, so it isn't shown. Tell the user you couldn't open it this time and ask them to send it again in a bit.]`;
 
 function unansweredText(recent: readonly TiboMessage[]): string {
   const lastTibo = recent.findLastIndex((message) => message.role === "tibo");

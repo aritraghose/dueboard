@@ -46,6 +46,7 @@ export type MessageMeta = {
   readonly confirm?: TiboConfirm;
   readonly relay?: TiboRelayCard;
   readonly attachments?: readonly TiboAttachment[];
+  readonly flagged?: boolean;
 } & Record<string, unknown>;
 
 type Row = {
@@ -74,6 +75,7 @@ const toMessage = (row: Row): TiboMessage => {
     ...(meta.confirm ? { confirm: meta.confirm } : {}),
     ...(meta.relay ? { relay: meta.relay } : {}),
     ...(Array.isArray(meta.attachments) && meta.attachments.length > 0 ? { attachments: meta.attachments } : {}),
+    ...(meta.flagged === true ? { flagged: true } : {}),
   };
 };
 
@@ -157,7 +159,7 @@ export class Thread {
     return row ? toMessage(row) : null;
   }
 
-  setMeta(id: string, key: "receipts" | "confirm" | "relay", value: unknown): TiboMessage | null {
+  setMeta(id: string, key: "receipts" | "confirm" | "relay" | "flagged", value: unknown): TiboMessage | null {
     const row = this.sql
       .exec<Row>(
         `UPDATE messages SET meta = json_set(coalesce(meta, '{}'), '$.' || ?, json(?))
@@ -236,6 +238,7 @@ export class Thread {
         `SELECT m.id, m.role, m.created_at, snippet(messages_fts, 0, '', '', '…', 24) AS snippet
          FROM messages_fts f JOIN messages m ON m.seq = f.rowid
          WHERE messages_fts MATCH ? AND m.created_at >= ? AND m.created_at < ?
+           AND json_extract(coalesce(m.meta, '{}'), '$.flagged') IS NOT 1
          ORDER BY bm25(messages_fts) LIMIT ?`,
         match,
         options.from ?? 0,

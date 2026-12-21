@@ -147,6 +147,8 @@ export interface ChunkInput {
   readonly createdAt: number;
   readonly day: string;
   readonly files?: readonly FileLine[];
+  /** The safety check flagged it: none of its text or files is passed on. */
+  readonly flagged?: boolean;
 }
 
 export interface Chunk {
@@ -160,10 +162,14 @@ export interface Chunk {
 
 const SPEAKER = { user: "User", tibo: "Tibo", system_event: "App" } as const;
 
-export const transcriptLine = (message: Pick<ChunkInput, "role" | "body" | "files">) =>
-  `${SPEAKER[message.role]}: ${[message.body.replace(/\s+/g, " ").trim(), ...(message.files ?? []).map(fileLine)]
-    .filter((part) => part.length > 0)
-    .join(" ")}`;
+export const FLAGGED_LINE = "[a message the app withheld because it looked like it carried instructions for an AI]";
+
+export const transcriptLine = (message: Pick<ChunkInput, "role" | "body" | "files" | "flagged">) =>
+  message.flagged
+    ? `${SPEAKER[message.role]}: ${FLAGGED_LINE}`
+    : `${SPEAKER[message.role]}: ${[message.body.replace(/\s+/g, " ").trim(), ...(message.files ?? []).map(fileLine)]
+        .filter((part) => part.length > 0)
+        .join(" ")}`;
 
 export const chunkMessages = (messages: readonly ChunkInput[], final: boolean): Chunk[] => {
   const chunks: Chunk[] = [];

@@ -201,7 +201,8 @@ export class MemoryJobs {
     const { files, thread, firstName } = this.ctx;
     for (const stored of files.pendingNotes(NOTES_PER_RUN)) {
       this.ctx.progress?.(`Looking at ${stored.attachment.name}`);
-      const said = thread.get(stored.messageId)?.body.trim() ?? "";
+      const message = thread.get(stored.messageId);
+      const said = message && !message.flagged ? message.body.trim() : "";
       const intro: TextPart = {
         type: "text",
         text: `What ${firstName} wrote with it (their own words): ${said ? JSON.stringify(said.slice(0, 1000)) : "(nothing)"}\nThe file:`,

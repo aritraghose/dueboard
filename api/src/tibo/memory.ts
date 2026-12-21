@@ -122,7 +122,8 @@ type StateKey =
   | "dirty_rollups"
   | "budget_day"
   | "budget_model_calls"
-  | "budget_embeddings";
+  | "budget_embeddings"
+  | "withheld_relays";
 
 export class MemoryStore {
   constructor(private readonly sql: SqlStorage) {}

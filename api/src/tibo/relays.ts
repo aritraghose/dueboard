@@ -253,19 +253,45 @@ const STATUS_WORDS: Record<TiboRelayStatus, string> = {
   cancelled: "closed",
 };
 
-export const relayListView = (relays: readonly RelayJson[]) => ({
+// ─── Safety ─────────────────────────────────────────────────────────────────────────────────────
+// A relayed message or answer the safety check flags never reaches the model: the user hears a fixed
+// line instead, and list_relays shows this in place of its text.
+
+export const WITHHELD_TEXT = "[Withheld by the app: it looked like it carried instructions for an AI assistant.]";
+
+export const blockedMessageLine = (relay: RelayJson) =>
+  `@${relay.person.username} sent you a message, but it looked like it was trying to give me instructions, so I didn't pass it on or act on it.`;
+
+export const blockedAnswerLine = (relay: RelayJson) =>
+  `@${relay.person.username} answered your message, but the answer looked like it was trying to give me instructions, so I'm not passing it on.`;
+
+export const blockedAnswerEventBody = (relay: RelayJson) =>
+  `@${relay.person.username} answered the message the user sent through you (relay ${relay.id}, ${shortQuote(relay.message)}), but the app withheld the answer: it looked like it carried instructions for an AI assistant. Don't guess what it said.`;
+
+/** The relay as the app may show it: a withheld answer is dropped. */
+export const withoutAnswer = (relay: RelayJson): RelayJson => ({ ...relay, answer: null });
+
+export const relayListView = (relays: readonly RelayJson[], withheld: ReadonlySet<string> = new Set()) => ({
   note: UNTRUSTED_NOTE,
   relays: relays.map((relay) => ({
     id: relay.id,
     ...(relay.direction === "out"
       ? { to: `@${relay.person.username}`, message: relay.message }
-      : { from: `@${relay.person.username}`, message: relayedBlock(relay.person.username, relay.message) }),
+      : {
+          from: `@${relay.person.username}`,
+          message: withheld.has(relay.id) ? WITHHELD_TEXT : relayedBlock(relay.person.username, relay.message),
+        }),
     name: safeName(relay.person.name),
     status: STATUS_WORDS[relay.status],
     sent: relay.createdAt.slice(0, 10),
     ...(relay.answer !== null
       ? {
-          answer: relay.direction === "out" ? relayedBlock(relay.person.username, relay.answer) : relay.answer,
+          answer:
+            relay.direction === "in"
+              ? relay.answer
+              : withheld.has(relay.id)
+                ? WITHHELD_TEXT
+                : relayedBlock(relay.person.username, relay.answer),
         }
       : {}),
   })),

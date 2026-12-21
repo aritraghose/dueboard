@@ -265,6 +265,11 @@ export class AttachmentStore {
     );
   }
 
+  /** No note is ever written for this file (the safety check withheld it). */
+  skipNote(id: string) {
+    this.sql.exec(`UPDATE attachments SET note_state = 'skipped' WHERE id = ?`, id);
+  }
+
   notes(ids: readonly string[]): Map<string, FileNote> {
     const out = new Map<string, FileNote>();
     for (const id of ids) {
