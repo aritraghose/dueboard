@@ -3,7 +3,15 @@ import * as Drizzle from "@alchemy.run/drizzle";
 import * as Neon from "@alchemy.run/neon";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import AgentWorker, { Gateway, JobsDLQ, JobsQueue, MEMORY_METADATA, MemoryIndex } from "./src/AgentWorker.ts";
+import AgentWorker, {
+  Gateway,
+  JobsDLQ,
+  JobsQueue,
+  MEMORY_METADATA,
+  MEMORY_V2_METADATA,
+  MemoryIndex,
+  MemoryIndexV2,
+} from "./src/AgentWorker.ts";
 import ApiWorker from "./src/api.ts";
 import { Hyperdrive, NeonDatabase } from "./src/database.ts";
 import { JOBS_CONSUMER_SETTINGS } from "./src/jobs/dispatch.ts";
@@ -22,6 +30,10 @@ export default Api.make(
     const memoryIndex = yield* MemoryIndex;
     for (const { id, propertyName, indexType } of MEMORY_METADATA) {
       yield* Cloudflare.Vectorize.MetadataIndex(id, { indexName: memoryIndex.indexName, propertyName, indexType });
+    }
+    const memoryIndexV2 = yield* MemoryIndexV2;
+    for (const { id, propertyName, indexType } of MEMORY_V2_METADATA) {
+      yield* Cloudflare.Vectorize.MetadataIndex(id, { indexName: memoryIndexV2.indexName, propertyName, indexType });
     }
     const agentWorker = yield* AgentWorker;
     const jobsQueue = yield* JobsQueue;

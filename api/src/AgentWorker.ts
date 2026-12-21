@@ -8,7 +8,7 @@ import DomainWorker from "./DomainWorker.ts";
 import { DEV_PORTS } from "./dev-ports.ts";
 import type { DomainBinding } from "./domain-client.ts";
 import { bindingProps, LIMITS } from "./limits.ts";
-import { EMBEDDING_DIMENSIONS } from "./tibo/embeddings.ts";
+import { EMBEDDING_DIMENSIONS, GEMINI_EMBEDDING_DIMENSIONS } from "./tibo/embeddings.ts";
 
 export const Gateway = Cloudflare.AI.Gateway("Gateway", {
   authentication: true,
@@ -25,6 +25,18 @@ export const MEMORY_METADATA = [
   { id: "TiboMemoryType", propertyName: "type", indexType: "string" },
   { id: "TiboMemoryKind", propertyName: "kind", indexType: "string" },
   { id: "TiboMemoryCreatedAt", propertyName: "created_at", indexType: "number" },
+] as const;
+
+export const MemoryIndexV2 = Cloudflare.Vectorize.Index("TiboMemoryV2", {
+  dimensions: GEMINI_EMBEDDING_DIMENSIONS,
+  metric: "cosine",
+  description: "Tibo memories and day summaries (gemini-embedding-2, 768d)",
+});
+
+export const MEMORY_V2_METADATA = [
+  { id: "TiboMemoryV2Type", propertyName: "type", indexType: "string" },
+  { id: "TiboMemoryV2Kind", propertyName: "kind", indexType: "string" },
+  { id: "TiboMemoryV2CreatedAt", propertyName: "created_at", indexType: "number" },
 ] as const;
 
 export const TiboFiles = Cloudflare.R2.Bucket("TiboFiles", {
@@ -87,6 +99,7 @@ const AgentWorker = Cloudflare.Worker("AgentWorker", {
     TURNSTILE_HOSTNAMES: Effect.flatMap(ALCHEMY_DEV, (isDev) => (isDev ? Effect.succeed("") : siteHostname)),
     DOMAIN: DomainWorker,
     MEMORY: MemoryIndex,
+    MEMORY_V2: MemoryIndexV2,
     TIBO_FILES: TiboFiles,
     JOBS_QUEUE: JobsQueue,
     JOBS_DLQ_NAME: Effect.map(JobsDLQ, (queue) => queue.queueName),
@@ -100,10 +113,11 @@ export default AgentWorker;
 
 export type AgentEnv = Omit<
   Cloudflare.InferEnv<typeof AgentWorker>,
-  "DOMAIN" | "MEMORY" | "TURNSTILE_SECRET" | "TURNSTILE_SITE_KEY" | "TURNSTILE_HOSTNAMES"
+  "DOMAIN" | "MEMORY" | "MEMORY_V2" | "TURNSTILE_SECRET" | "TURNSTILE_SITE_KEY" | "TURNSTILE_HOSTNAMES"
 > & {
   DOMAIN: DomainBinding;
   MEMORY: Vectorize;
+  MEMORY_V2: Vectorize;
   TURNSTILE_SITE_KEY: string;
   TURNSTILE_SECRET: string;
   TURNSTILE_HOSTNAMES: string;
