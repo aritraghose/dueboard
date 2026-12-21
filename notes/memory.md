@@ -34,17 +34,18 @@ Step 9 design note for replacing Tibo's step 19 memory pipeline with a cheaper, 
 ### What works badly or wastes money
 
 1. **DO GB-s billed during LLM waits:** `MemoryJobs` runs inside `TiboAgent` under `keepAliveWhile`, holding the DO resident for up to 12 sequential/parallel 2-minute-timeout LLM calls instead of using the stateless `JobsQueue` consumer built in step 4.
-2. **Nightly 4-tier summary cascade:** Every finished active day marks `week` and `month` dirty, and rolling `month` unconditionally marks `year` dirty (`memory-jobs.ts:449-450`). On day 15 of a month, the app spends **4 LLM calls/night** (`day` + `week` + `month` + `year`) to rewrite nearly identical text — ~75% of summary spend — and mutates `story` in the system prompt nightly.
-3. **Plans and events never expire:** `memories` has no `event_date` or `expires_at`. "Dentist on Thursday" or "Trip in May 2025" stays active forever, burning the inline memory budget and polluting top-K recall.
-4. **No merge/update path and brittle JSON parsing:** `reconcile` only supports `add | duplicate | supersede`. Additive facts ("Has a sister Priya" + "Priya lives in Chicago") either fragment into duplicate rows or awkwardly supersede and risk dropping details. `parseModelJson` silently falls back to `add` on malformed JSON.
-5. **`message_chunks` bloat Vectorize and SQLite:** Chunking every 8 messages embeds noisy banter forever — **~85–90% of all vectors and embedding tokens per user** — duplicating `messages` even though SQLite FTS5 (`messages_fts`) already indexes every message for free.
-6. **Embeddings bypass AI Gateway:** `embeddings.ts` calls `env.AI.run("@cf/qwen/qwen3-embedding-0.6b")` directly with no `gateway` option (no AI Gateway logs, metrics, or unified BYOK billing), and Qwen3 is weaker cross-lingually than `gemini-embedding-2`.
-7. **Safety edge-case bugs:**
+2. **Over-frequent extraction & long-term memory bloat:** `EXTRACT_BATCH = 16` counts raw rows, and each Tibo reply writes 2–3 bubble rows — so extraction fires every **~4–5 exchanges**, or after **20 min** of quiet even for 1 exchange. Small slices trigger empty Flash-Lite calls on routine task/habit chatter and push the LLM to invent noisy `importance: 1` filler. Combined with non-expiring plans/events and no active cap or consolidation, a daily user can hit 600–900+ memories/year — blowing past Settings' `TIBO_MEMORIES_LIMIT = 500` and diluting Vectorize top-K recall.
+3. **Nightly 4-tier summary cascade:** Every finished active day marks `week` and `month` dirty, and rolling `month` unconditionally marks `year` dirty (`memory-jobs.ts:449-450`). On day 15 of a month, the app spends **4 LLM calls/night** (`day` + `week` + `month` + `year`) to rewrite nearly identical text — ~75% of summary spend — and mutates `story` in the system prompt nightly.
+4. **Plans and events never expire:** `memories` has no `event_date` or `expires_at`. "Dentist on Thursday" or "Trip in May 2025" stays active forever, burning the inline memory budget and polluting top-K recall.
+5. **No merge/update path and brittle JSON parsing:** `reconcile` only supports `add | duplicate | supersede`. Additive facts ("Has a sister Priya" + "Priya lives in Chicago") either fragment into duplicate rows or awkwardly supersede and risk dropping details. `parseModelJson` silently falls back to `add` on malformed JSON.
+6. **`message_chunks` bloat Vectorize and SQLite:** Chunking every 8 messages embeds noisy banter forever — **~85–90% of all vectors and embedding tokens per user** — duplicating `messages` even though SQLite FTS5 (`messages_fts`) already indexes every message for free.
+7. **Embeddings bypass AI Gateway:** `embeddings.ts` calls `env.AI.run("@cf/qwen/qwen3-embedding-0.6b")` directly with no `gateway` option (no AI Gateway logs, metrics, or unified BYOK billing), and Qwen3 is weaker cross-lingually than `gemini-embedding-2`.
+8. **Safety edge-case bugs:**
    - **Flagged-message attachment leak:** in `TiboAgent.ts:1604-1610`, if a message's text check returns `"block"` while its attached file returns `"allow"`, `flagged.add(messageId)` runs but `files.skipNote(fileId)` is **never called**. `noteFiles()` still reads that file's bytes later (`memory-jobs.ts:204` only blanks `said`, not the file).
-   - **Unchecked images:** `fileInput()` returns `null` for `file.kind === "image"` (`TiboAgent.ts:1620`), so images with prompt-injection text reach `noteFiles()` with prompt-only defense.
+   - **Unchecked images:** `fileInput()` returns `null` for `file.kind === "image"` (`TiboAgent.ts:1620`), even though `gemini-decision-1` natively accepts images, so images with prompt-injection text reach `noteFiles()` with prompt-only defense.
    - **Relayed text reaches extraction:** `thread.after()` passes `<relayed_message>` `system_event` rows straight into `extract()`, relying only on prompt instructions to ignore them.
-8. **DO-RAM `freshMemories` cannot survive restarts or move to a Queue Worker:** The 10-minute in-memory vector cache used to paper over Vectorize eventual consistency vanishes on DO eviction and does not exist in a stateless queue consumer.
-9. **No user edit flow & fallback Neon read:** Users can view and delete memories but cannot edit a mistaken one; `TiboAgent.memoryJobRun()` still has a fallback `tiboClient(env.DOMAIN).profile()` read if `time_zone`/`first_name` are missing.
+9. **DO-RAM `freshMemories` cannot survive restarts or move to a Queue Worker:** The 10-minute in-memory vector cache used to paper over Vectorize eventual consistency vanishes on DO eviction and does not exist in a stateless queue consumer.
+10. **No user edit flow & fallback Neon read:** Users can view and delete memories but cannot edit a mistaken one; `TiboAgent.memoryJobRun()` still has a fallback `tiboClient(env.DOMAIN).profile()` read if `time_zone`/`first_name` are missing.
 
 ---
 
@@ -66,10 +67,20 @@ Keep the 5 user-facing kinds (`fact`, `preference`, `person`, `event`, `plan`) �
 
 Still exclude app-managed items (tasks, habits, goals, notes — Postgres is the source of truth), passing moods ("tired right now"), and Tibo's suggestions or jokes.
 
-**Importance (1–3):**
+**Importance (1–3) & higher bar:**
 - `3` (*core*): identity, home/work, close people, health/allergies, major milestones, and every explicit user `"remember that..."` (`source = 'explicit'`). Eligible for the always-included core profile slot.
 - `2` (*useful*): active plans, steady preferences, notable events, secondary people.
-- `1` (*minor*): small anecdotes or low-stakes preferences; surfaced only on strong vector match.
+- `1` (*minor*): **dropped from automatic extraction** (kept only in the schema enum for legacy rows until consolidated/pruned). Extraction uses a stricter bar: *"Would this still matter about the user 3 months from now?"* Short-lived color belongs in the `day` summary, not `memories`.
+
+#### `gemini-decision-1` gating (cost + anti-bloat)
+
+`google/gemini-decision-1` (already wired in `api/src/safety.ts`) bills **$0.10 / 1M input tokens and $0 output** (0 output tokens; shared input billed once across multiple questions; supports text, images, and PDFs) — roughly **6–10× cheaper** than `gemini-3.5-flash-lite` ($0.30/1M in + $2.50/1M out incl. thinking). Use it for three calibrated yes/no decisions while keeping Flash-Lite for writing text:
+
+1. **Pre-extraction gate:** before calling Flash-Lite on a message batch, ask `gemini-decision-1` one `noul` question: *"Does this conversation contain any lasting personal fact, preference, person, milestone event, or time-bound plan about the user — not just app tasks/habits/sessions or passing small talk?"* If probability `< 0.50` (tunable), advance `extracted_seq` and **skip the Flash-Lite extraction call completely**. Eliminates ~50–70% of empty extraction calls on routine task/habit chatter and prevents Flash-Lite from inventing filler memories.
+2. **Image safety & file memorability:** run `gemini-decision-1` directly on uploaded images/files (which it natively accepts) to check both hidden AI instructions (`OTHERS_QUESTIONS`) and whether the file holds lasting personal information (`memorable`) in one cheap call — closing the image safety gap and avoiding wasted Flash-Lite calls on memes/screenshots when only checking memorability. *(Note: Flash-Lite still writes short search notes for files when needed.)*
+3. **Calibrated pruning during consolidation:** score older auto-extracted memories in one batched decision call (*"Will this still be useful to know about the user months from now?"*) instead of relying on noisy LLM self-ratings.
+
+*Keep `gemini-decision-1` off the hot chat-turn recall path* — Vectorize + `gemini-embedding-2` is already ~$0.002/user/mo and avoids adding latency before Tibo replies.
 
 #### Schema additions (DO SQLite `memories`)
 
@@ -85,7 +96,7 @@ expires_at   INTEGER   -- nullable UTC epoch ms; NULL = never expires
 
 Index `(status, expires_at, updated_at)` and backfill `status = 'superseded'` where `superseded_by IS NOT NULL`.
 
-#### Deduplication, merging, and contradictions
+#### Deduplication, merging, contradictions, and consolidation
 
 Use AI SDK structured output (`generateText` with `Output.object(...)` Zod schema — no fragile `parseModelJson`) and a **two-regime reconcile design**:
 
@@ -103,6 +114,11 @@ Use AI SDK structured output (`generateText` with `Output.object(...)` Zod schem
    - Step 3: If any related/recent memories exist, 1 structured Flash-Lite reconcile call outputs `add | update | supersede | confirm`.
 3. **Protection for user-owned memories:**
    - Auto-extraction may `confirm` or `supersede` a `source = 'explicit'` or `'user_edit'` memory only on an explicit contradiction stated by the user in a later message; it never silently `update`s or downgrades a `user_edit` row's wording or importance.
+4. **Anti-bloat cap & periodic consolidation:**
+   - Soft cap of **`ACTIVE_MEMORY_CAP = 250`** active memories per user (fits cleanly inside Settings' 500-row UI limit and keeps Vectorize top-8 sharp).
+   - **Consolidation pass** (runs inside a `daily` `memory.run` when `activeCount > 150` and ≥30 days since `last_consolidated_at`, or whenever `activeCount >= 240`):
+     1. One `gemini-decision-1` call scores older `source = 'auto'` memories (`importance <= 2`) on lasting usefulness; clearly stale low-scoring items (`p < 0.35`, never `explicit`/`user_edit`) are marked `expired` and deleted from Vectorize.
+     2. One Flash-Lite call merges fragmented `auto` memories about the same entity/topic (e.g., 4 separate facts about a sister or job → 1 crisp memory) via `update` + `supersede`.
 
 #### Expiry of plans and events
 
@@ -136,7 +152,8 @@ JobsQueue consumer (stateless Worker, 0 DO GB-s during AI/R2/Vectorize I/O)
   │
   ├─ 2. Stateless compute (Queue Worker):                              [0 DO GB-s]
   │     • Fetch R2 bytes directly from `env.TIBO_FILES` for pending file notes
-  │     • Run Flash-Lite calls (`noteFiles`, `extract`/[`reconcile`], due summaries)
+  │     • Run `gemini-decision-1` pre-extraction gate on the message batch (skip Flash-Lite if < 0.50)
+  │     • Run Flash-Lite calls (`noteFiles`, gated `extract`/[`reconcile`], due summaries, consolidation)
   │     • Query Vectorize (only if `activeCount > 40` and candidates exist)
   │     • Embed new/updated memories (+ day summaries if enabled) via `gemini-embedding-2`
   │
@@ -156,13 +173,13 @@ JobsQueue consumer (stateless Worker, 0 DO GB-s during AI/R2/Vectorize I/O)
 
 #### Triggers, batching, and coalescing (0 DO alarms)
 
-All triggers enqueue `memory.run` onto `env.JOBS_QUEUE` with `delaySeconds`:
+All triggers enqueue `memory.run` onto `env.JOBS_QUEUE` with `delaySeconds`. To avoid extracting on tiny 4-exchange snippets (since Tibo's bubbles inflate raw row count 3×), threshold extraction on **user messages** (`EXTRACT_USER_MESSAGES = 12`, max batch `EXTRACT_MAX = 80` total rows) and a **60-minute** settle window (`SETTLE_MS = 60 * 60_000`), while `"remember that..."` remains instant during chat:
 
 | Trigger | When enqueued | Delay | Coalescing / behavior |
 |---|---|---|---|
-| `turn` | End of `TiboAgent.exclusive()` when `hasPendingFiles`, `unextracted >= 16`, `hasPastDayUnsummarized`, `hasDirtyRollups`, or `hasUnembedded` | `60 s` | Track `next_job_due_at` in `memory_state`; skip enqueue if an earlier or equal run is already queued (and not stale). |
-| `idle` (settle) | End of `TiboAgent.exclusive()` when `0 < unextracted < 16` | `1200 s` (20 min) | If the user sent a newer message <20 min ago when it fires (and `unextracted < 16`), return `{ status: "more", delaySeconds: remaining }`. |
-| `daily` (midnight) | Self-scheduled by `memory.run` itself when `summarized_seq < lastSeq` for today | `min(86_400, secsUntilLocalMidnight + 300)` | Uses Cloudflare Queues' 24h `delaySeconds` ceiling. **Only users who chatted today get a midnight job** — dormant users produce 0 jobs and 0 scheduler rows. |
+| `turn` | End of `TiboAgent.exclusive()` when `hasPendingFiles`, `unextractedUserMessages >= 12`, `hasPastDayUnsummarized`, `hasDirtyRollups`, or `hasUnembedded` | `60 s` | Track `next_job_due_at` in `memory_state`; skip enqueue if an earlier or equal run is already queued (and not stale). |
+| `idle` (settle) | End of `TiboAgent.exclusive()` when `0 < unextractedUserMessages < 12` | `3600 s` (60 min) | If the user sent a newer message <60 min ago when it fires (and `unextractedUserMessages < 12`), return `{ status: "more", delaySeconds: remaining }`. |
+| `daily` (midnight) | Self-scheduled by `memory.run` itself when `summarized_seq < lastSeq` for today (also runs periodic consolidation if due) | `min(86_400, secsUntilLocalMidnight + 300)` | Uses Cloudflare Queues' 24h `delaySeconds` ceiling. **Only users who chatted today get a midnight job** — dormant users produce 0 jobs and 0 scheduler rows. |
 | `continue` | When a slice hits `CALLS_PER_RUN` or `NOTES_PER_RUN` | `10 s` | Returned as `{ status: "more", delaySeconds: 10 }` (`dispatchJobBatch` re-enqueues automatically). |
 | Retries | Transient LLM / AI Gateway / Vectorize failure | `60s → 300s → 1200s` | Native `dispatchJobBatch` backoff (`maxRetries: 5`) → `JobsDLQ` (`bg.dlq` log). Watchdog alarms deleted. |
 
@@ -273,15 +290,16 @@ Assumptions: full monthly quota (**150 turns/mo**), 20 active days/mo, ~500 mess
 | Line item | Volume / active user / mo | Unit rate | Monthly cost / user |
 |---|---|---|---|
 | `gemini-embedding-2` — turn recall queries (~100 after bypasses) | ~6,000 tokens | $0.20 / 1M | $0.0012 |
-| `gemini-embedding-2` — memories + reconcile (~40 texts) | ~1,400 tokens | $0.20 / 1M | $0.0003 |
+| `gemini-embedding-2` — memories + reconcile (~25 texts) | ~900 tokens | $0.20 / 1M | $0.0002 |
 | `gemini-embedding-2` — day summaries (20 texts) + search/forget (~15) | ~4,050 tokens | $0.20 / 1M | $0.0008 |
-| **Embeddings subtotal** | **~11,450 tokens** | | **~$0.0023 / mo** |
-| `gemini-3.5-flash-lite` — extraction (+ inline merge) (~35 calls) | ~63k in, ~8.8k out | $0.30 / $2.50 | ~$0.041 |
+| **Embeddings subtotal** | **~10,950 tokens** | | **~$0.0022 / mo** |
+| `gemini-decision-1` — pre-extraction gate (~25 batches) + image checks | ~50k in, 0 out | $0.10 / $0 | ~$0.005 |
+| `gemini-3.5-flash-lite` — gated extraction (+ inline merge) (~12 calls) | ~26k in, ~3.2k out | $0.30 / $2.50 | ~$0.016 |
 | `gemini-3.5-flash-lite` — summaries (~21 calls, down from ~80) | ~31.5k in, ~4.2k out | $0.30 / $2.50 | ~$0.020 |
 | `gemini-3.5-flash-lite` — file notes (10 files) | ~15k in, ~1.5k out | $0.30 / $2.50 | ~$0.008 |
-| **Background LLM subtotal** | | | **~$0.069 / mo** *(vs ~$0.14 today)* |
+| **Background LLM + decision subtotal** | | | **~$0.049 / mo** *(vs ~$0.14 today)* |
 | **Vectorize (768d, Workers Paid)** | ~390 stored vecs (1 yr), ~120 queries | 50M queried + 10M stored free; $0.01/1M queried | **$0** within allowance (~$0.0004 marginal) |
-| **Total memory system cost** | | | **~$0.07 / active user / mo** |
+| **Total memory system cost** | | | **~$0.05 / active user / mo** |
 
 Embeddings are under **a quarter of a cent per active user per month**; even a 3× power user is <$0.01/mo in embeddings.
 
@@ -300,7 +318,7 @@ Enforce untrusted-input boundaries in **code** (`memory-rules.ts`, `TiboAgent.ts
    - In day summaries, keep only non-withheld relays with explicit untrusted framing (or summarize only the fact of the exchange + what the user answered).
 3. **Files cannot plant false memories:**
    - Keep `noteFiles()`'s strict `memorable` gate (only personal lasting records like timetables, leases, offer letters, pet photos — or when the user's own text explicitly asks to remember it).
-   - **Close the image safety gap:** `fileInput()` currently skips images (`kind === "image"`). After `noteFiles()` generates a note for an image (or any unchecked file), run `classify(safetyRunner, note, "file")` on the generated note if `memorable === true`, or downgrade `memorable = false` if the note contains instruction-like content — cheap (one short `gemini-decision-1` call only on memorable image notes!) and catches prompt-injection text hidden inside screenshots/photos.
+   - **Close the image safety gap directly with `gemini-decision-1`:** `gemini-decision-1` natively accepts images (PNG/JPEG) at $0.10/1M input tokens. Extend `safety.ts` / `noteFiles()` to pass image bytes to `gemini-decision-1` for **both** hidden AI-instruction detection (`OTHERS_QUESTIONS`) **and** `memorable` classification in one call — blocking prompt-injection screenshots before they ever reach `noteFiles()` or extraction.
    - Wrap file notes in `<attached_file_note name="...">...</attached_file_note>` in the extraction prompt so extraction never mistakes file text for the user's own words.
 4. **Hardening the `remember` tool on untrusted turns:**
    - `relayTurn` already runs with `tools = {}`.
@@ -378,18 +396,18 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
 ### Session 10b — Schema v2, expiry/merge/safety rules, and recall/search
 
 1. `feat: add memory status, source, expiry, and summaries FTS` — idempotent SQLite migrations in `api/src/tibo/memory.ts`, read-time expiry filter, `updateMemory`, `memoryCheckout` / `memoryCommit` / `memoryMarkEmbedded`, `summaries_fts` virtual table + triggers.
-2. `feat: add memory expiry, safety-strip, and 3-tier summary rules` — pure rules in `api/src/tibo/memory-rules.ts` (`computeExpiry`, `<relayed_message>` stripping for extraction, 3-tier `day`/`month`/`year` cadence dropping `week`, updated `DAILY_JOB_CAP` and `INLINE_MEMORY_LIMIT`).
-3. `fix: harden memory safety boundaries and dual-index recall` — fix `checkIncoming` → `files.skipNote()` on text-flagged messages, add `remember` untrusted-turn guard, update `api/src/tibo/recall.ts` (`storySection` using recent days + month + year, `searchConversation` hybrid FTS5 + Vectorize, `forget` SQLite fallback, dual-index read routing by `vector_index_version`).
+2. `feat: add memory expiry, safety-strip, and anti-bloat rules` — pure rules in `api/src/tibo/memory-rules.ts` (`computeExpiry`, `<relayed_message>` stripping for extraction, `EXTRACT_USER_MESSAGES = 12` / 60-min settle, `ACTIVE_MEMORY_CAP = 250` + consolidation trigger, 3-tier `day`/`month`/`year` cadence dropping `week`, updated `DAILY_JOB_CAP` and `INLINE_MEMORY_LIMIT`).
+3. `fix: harden memory safety boundaries and dual-index recall` — fix `checkIncoming` → `files.skipNote()` on text-flagged messages, add image block support in `safety.ts`, add `remember` untrusted-turn guard, update `api/src/tibo/recall.ts` (`storySection` using recent days + month + year, `searchConversation` hybrid FTS5 + Vectorize, `forget` SQLite fallback, dual-index read routing by `vector_index_version`).
 
 **Tests:** `memory-rules.test.ts`, `memory.test.ts` (migrations, expiry, checkout/commit lease checks), `recall.test.ts` (inline + short-reply bypasses, cache-safe `turnSections` placement in `context.test.ts`, flagged-message attachment exclusion, `<relayed_message>` stripping).
 
 ### Session 10c — Stateless `memory.run` and `memory.migrate` on `JobsQueue`
 
-1. `feat: add stateless memory pipeline for queue workers` — `api/src/tibo/memory-pipeline.ts` implementing the 3-phase checkout → Queue Worker LLM/R2/embed → commit → Vectorize → markEmbedded flow, structured `Output.object` extraction/merge (single-call for ≤40 memories, 2-step + last-10-SQLite-rows for >40), image-note safety check, and day-summary embedding.
+1. `feat: add stateless memory pipeline with decision gate` — `api/src/tibo/memory-pipeline.ts` implementing the 3-phase checkout → Queue Worker LLM/R2/embed → commit → Vectorize → markEmbedded flow, `gemini-decision-1` pre-extraction gate + image safety/memorability check, structured `Output.object` extraction/merge (single-call for ≤40 memories, 2-step + last-10-SQLite-rows for >40), periodic consolidation pass, and day-summary embedding.
 2. `feat: register memory.run and memory.migrate job handlers` — add both handlers to `api/src/jobs/handlers.ts` (`touchesNeon: false`, daily caps, `status: "more"` slicing, self-scheduled `daily` 24h delay) and extend `TiboJobTarget` + `api/src/agent.ts`.
 3. `refactor: move memory jobs to JobsQueue and remove alarms` — enqueue `memory.run` from `TiboAgent.exclusive()`, cancel legacy `runMemoryJobs` alarms once in `onStart()`, delete `api/src/tibo/memory-schedule.ts`, update `wipe()` to clear both indexes.
 
-**Tests:** `memory-pipeline.test.ts` (single-call merge, >40 reconcile, lease conflict, wipe-during-flight leaves 0 orphan vectors, budget caps), `jobs.test.ts` (`touchesNeon: false` runtime guard, `status: "more"` slicing, `memory.migrate` cutover), plus `alchemy dev` end-to-end turn → queue → extract → recall verification.
+**Tests:** `memory-pipeline.test.ts` (decision-gate skip vs pass, single-call merge, >40 reconcile, consolidation pass, lease conflict, wipe-during-flight leaves 0 orphan vectors, budget caps), `jobs.test.ts` (`touchesNeon: false` runtime guard, `status: "more"` slicing, `memory.migrate` cutover), plus `alchemy dev` end-to-end turn → queue → extract → recall verification.
 
 ### Session 10d — Memory editing UI and docs
 
@@ -403,21 +421,25 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
 
 ## 5. Open questions for you
 
-1. **Embedding dimensions — `768` vs `1536`?**
+1. **Extraction cadence — 60-min session settle (or 12 user msgs) vs once daily at midnight?**
+   Extracting after 12 user messages or 60 min of quiet keeps same-day recall fresh across long gaps, while once-daily at midnight gives full-day context and even fewer calls (`"remember that..."` is instant either way).
+   *Recommendation:* **12 user messages or 60-min settle** (gated by `gemini-decision-1`).
+2. **Active memory cap — `250` with monthly consolidation?**
+   Triggers consolidation once a user passes `150` active memories (every 30d) or hits `240`, keeping Settings browsable and recall clean (`explicit` and `user_edit` memories are never auto-pruned).
+   *Recommendation:* **Yes (`250` cap, consolidate above `150`).**
+3. **Embedding dimensions — `768` vs `1536`?**
    `768` scores 67.99 vs 68.17 MTEB (99.7% of 1536 quality) at half the Vectorize stored/queried dimension cost.
    *Recommendation:* **`768`**.
-2. **Replacing `message_chunks` — embed `day` summaries or keep Vectorize strictly memories-only?**
+4. **Replacing `message_chunks` — embed `day` summaries or keep Vectorize strictly memories-only?**
    Embedding 1 vector per `day` summary (~160 tokens/active day, ~95% fewer vectors than chunks) keeps semantic date search ("when was I stressed about work last spring?") in `search_conversation`. Keeping Vectorize memories-only relies on FTS5 over `messages` + `summaries` for conversation history.
    *Recommendation:* **Embed `day` summaries** (`s:<YYYY-MM-DD>`).
-3. **Inline memory bypass ceiling — keep `14` or bump to `20`?**
+5. **Inline memory bypass ceiling — keep `14` or bump to `20`?**
    Bumping `INLINE_MEMORY_LIMIT` from `14` to `20` uses ~450 tokens (half the 900-token memory budget) and avoids Vectorize + embedding calls for new users for longer.
    *Recommendation:* **`20`**.
-4. **Summary tiers — drop `week` and roll `month` weekly?**
+6. **Summary tiers — drop `week` and roll `month` weekly?**
    Showing the last 3–5 `day` summaries directly in "The story so far" replaces `week` with sharper recent context, and rolling `month` weekly (Sundays) + on close and `year` on month close cuts summary LLM calls ~70%.
    *Recommendation:* **Drop `week`; keep `day` (last 3–5), `month`, `year`.**
-5. **User memory controls — add "Clear all memories" and leave summaries untouched on "forget"?**
-   Today deleting a memory or saying "forget that" leaves historical `summaries` and `messages` untouched. Should we keep that rule (with clear copy) and also add a confirmed "Clear all memories" button in Settings → Tibo → Memory?
-   *Recommendation:* **Yes to both** (keep summaries untouched on single-memory forget, add confirmed "Clear all memories" in Settings).
-6. **Expired plans & events — hide automatically or show an archive?**
-   Plans and upcoming logistical events expire 7 days after their date (so Tibo can still follow up right after). Should expired memories disappear from Settings → Memory automatically (like superseded ones), or show under a collapsed "Expired" section?
-   *Recommendation:* **Hide automatically** to keep the list clean.
+7. **User memory controls & expired visibility:**
+   - Leave historical summaries untouched on single-memory "forget" and add a confirmed "Clear all memories" button in Settings?
+   - Hide expired plans/events automatically after the 7-day grace window (like superseded ones) or show a collapsed archive?
+   *Recommendation:* **Keep summaries untouched on single forget, add confirmed "Clear all", and hide expired memories automatically.**
