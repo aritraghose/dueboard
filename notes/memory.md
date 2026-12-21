@@ -76,8 +76,8 @@ Still exclude app-managed items (tasks, habits, goals, notes — Postgres is the
 
 `google/gemini-decision-1` (already wired in `api/src/safety.ts`) bills **$0.10 / 1M input tokens and $0 output** (0 output tokens; shared input billed once across multiple questions; supports text, images, and PDFs) — roughly **6–10× cheaper** than `gemini-3.5-flash-lite` ($0.30/1M in + $2.50/1M out incl. thinking). Use it for three calibrated yes/no decisions while keeping Flash-Lite for writing text:
 
-1. **Pre-extraction gate:** before calling Flash-Lite on a message batch, ask `gemini-decision-1` one `noul` question: *"Does this conversation contain any lasting personal fact, preference, person, milestone event, or time-bound plan about the user — not just app tasks/habits/sessions or passing small talk?"* If probability `< 0.50` (tunable), advance `extracted_seq` and **skip the Flash-Lite extraction call completely**. Eliminates ~50–70% of empty extraction calls on routine task/habit chatter and prevents Flash-Lite from inventing filler memories.
-2. **Image safety & file memorability:** run `gemini-decision-1` directly on uploaded images/files (which it natively accepts) to check both hidden AI instructions (`OTHERS_QUESTIONS`) and whether the file holds lasting personal information (`memorable`) in one cheap call — closing the image safety gap and avoiding wasted Flash-Lite calls on memes/screenshots when only checking memorability. *(Note: Flash-Lite still writes short search notes for files when needed.)*
+1. **Pre-extraction gate:** before calling Flash-Lite on a message batch, ask `gemini-decision-1` one `noul` question: *"Does this conversation contain any lasting personal fact, preference, person, milestone event, or time-bound plan about the user — not just app tasks/habits/sessions or passing small talk?"* Because advancing `extracted_seq` makes a skip **permanent**, use a conservative skip threshold of **`0.30`** (`EXTRACT_GATE_THRESHOLD = 0.30`): only skip Flash-Lite when `p < 0.30` (clearly routine task/habit chatter or small talk). Log `{ gateScore, gatePassed, userMessages, memoriesExtracted }` on every batch so the threshold can be tuned from real Workers Logs data.
+2. **Image safety & file memorability:** confirmed in Google's Decisions API docs (`https://aistudio.google.com/docs/decisions-api#media`), `gemini-decision-1` natively accepts inline base64 images via `{ type: "image", data, mime_type, resolution }` (up to 15 MB, covering `TIBO_FILE_MAX_BYTES = 10 MiB`). Pass uploaded images (default `resolution: "medium"` so small text in screenshots stays legible) to check both hidden AI instructions (`OTHERS_QUESTIONS`) and `memorable` in one cheap call. Verify in `alchemy dev` that AI Gateway's `google/gemini-decision-1` catalog route forwards `{ type: "image", ... }` for PNG/JPEG/WebP/GIF; keep a **note-then-classify fallback** (classify the generated note text if `memorable === true`) for any unsupported format or gateway error. *(Flash-Lite still writes short search notes for files when needed.)*
 3. **Calibrated pruning during consolidation:** score older auto-extracted memories in one batched decision call (*"Will this still be useful to know about the user months from now?"*) instead of relying on noisy LLM self-ratings.
 
 *Keep `gemini-decision-1` off the hot chat-turn recall path* — Vectorize + `gemini-embedding-2` is already ~$0.002/user/mo and avoids adding latency before Tibo replies.
@@ -144,16 +144,18 @@ Calling `agent.runMemoryJobs()` from a queue handler would still bill DO GB-s du
 JobsQueue consumer (stateless Worker, 0 DO GB-s during AI/R2/Vectorize I/O)
   │
   ├─ 1. DO RPC: agent.memoryCheckout({ jobId, trigger, now })          [~10 ms, SQLite only]
-  │     • Acquires 3-min lease (`job_lease_id`, `job_lease_until`) — ≤1 in-flight run/user
+  │     • Acquires 10-min lease (`job_lease_id`, `job_lease_until`) — ≤1 in-flight run/user;
+  │       longer than worst-case Phase 2 run (~4–8 min), released immediately in `finally` on error
   │     • Sweeps locally expired rows → returns their vector IDs to delete
   │     • Reads cached time_zone/first_name, budgets, watermarks, pending file metadata,
-  │       sanitized message batch, active memories (if ≤40) + last 10 updated, due summary inputs
+  │       sanitized message batch, active memories (if ≤40) + last 10 updated, due summary inputs,
+  │       and any pending `forget` day-summary scrub tasks
   │     • Returns plain JSON `MemoryWorkPlan` (or `{ skipped: "busy" | "nothing" | "budget" }`)
   │
   ├─ 2. Stateless compute (Queue Worker):                              [0 DO GB-s]
   │     • Fetch R2 bytes directly from `env.TIBO_FILES` for pending file notes
-  │     • Run `gemini-decision-1` pre-extraction gate on the message batch (skip Flash-Lite if < 0.50)
-  │     • Run Flash-Lite calls (`noteFiles`, gated `extract`/[`reconcile`], due summaries, consolidation)
+  │     • Run `gemini-decision-1` pre-extraction gate on the message batch (skip Flash-Lite if < 0.30; log score)
+  │     • Run Flash-Lite calls (`noteFiles`, gated `extract`/[`reconcile`], due summaries, day-summary scrubs, consolidation)
   │     • Query Vectorize (only if `activeCount > 40` and candidates exist)
   │     • Embed new/updated memories (+ day summaries if enabled) via `gemini-embedding-2`
   │
@@ -170,6 +172,8 @@ JobsQueue consumer (stateless Worker, 0 DO GB-s during AI/R2/Vectorize I/O)
         • If Worker crashes between step 3 and 4, rows remain `embedding_model IS NULL` and the
           next `memory.run` embeds them automatically.
 ```
+
+**Lease policy:** use a single **10-minute lease** (`JOB_LEASE_MS = 10 * 60_000`) rather than mid-run lease renewals — simpler (zero extra DO RPCs), safely exceeds worst-case Phase 2 duration (up to `CALLS_PER_RUN = 8` Flash-Lite calls at `PARALLEL_CALLS = 4`, 120 s timeout each ≈ 4 min, or up to ~8 min if sequential `noteFiles` + `extract` + `reconcile` all hit slow tails, plus embeds), and still fits under Cloudflare Queues' 15-min Worker wall-time ceiling. On any caught error, Phase 2 calls `agent.memoryReleaseLease(leaseId)` in `finally` so retries don't wait for expiry; only an ungraceful Worker crash waits out the 10 minutes (matching today's `MEMORY_JOB_RETRY_S = 10 min`).
 
 #### Triggers, batching, and coalescing (0 DO alarms)
 
@@ -318,7 +322,7 @@ Enforce untrusted-input boundaries in **code** (`memory-rules.ts`, `TiboAgent.ts
    - In day summaries, keep only non-withheld relays with explicit untrusted framing (or summarize only the fact of the exchange + what the user answered).
 3. **Files cannot plant false memories:**
    - Keep `noteFiles()`'s strict `memorable` gate (only personal lasting records like timetables, leases, offer letters, pet photos — or when the user's own text explicitly asks to remember it).
-   - **Close the image safety gap directly with `gemini-decision-1`:** `gemini-decision-1` natively accepts images (PNG/JPEG) at $0.10/1M input tokens. Extend `safety.ts` / `noteFiles()` to pass image bytes to `gemini-decision-1` for **both** hidden AI-instruction detection (`OTHERS_QUESTIONS`) **and** `memorable` classification in one call — blocking prompt-injection screenshots before they ever reach `noteFiles()` or extraction.
+   - **Close the image safety gap with `gemini-decision-1` (plus note fallback):** confirmed in Google's Decisions API docs, `gemini-decision-1` accepts inline base64 images via `{ type: "image", data, mime_type, resolution: "medium" }` (up to 15 MB, $0.10/1M input tokens). Extend `safety.ts` (`DecisionBlock`) to send image blocks to `gemini-decision-1` for **both** hidden AI-instruction detection (`OTHERS_QUESTIONS`) **and** `memorable` classification in one call — blocking prompt-injection screenshots before they reach `noteFiles()` or extraction. Verify in `alchemy dev` that AI Gateway's `google/gemini-decision-1` catalog route accepts `{ type: "image", ... }` for PNG/JPEG/WebP/GIF; for any format or gateway path that rejects direct image blocks, keep the **note-then-classify fallback** (`classify(safetyRunner, note, "file")` on the generated note text when `memorable === true`, downgrading `memorable = false` if flagged).
    - Wrap file notes in `<attached_file_note name="...">...</attached_file_note>` in the extraction prompt so extraction never mistakes file text for the user's own words.
 4. **Hardening the `remember` tool on untrusted turns:**
    - `relayTurn` already runs with `tools = {}`.
@@ -337,8 +341,13 @@ Enforce untrusted-input boundaries in **code** (`memory-rules.ts`, `TiboAgent.ts
   - Updates SQLite in place: sets `source = 'user_edit'`, `updated_at = now`, recomputes `expires_at` if `kind`/`eventDate` changed, sets `embedding_model = NULL`.
   - Immediately embeds the edited text via `gemini-embedding-2` and upserts `m:<id>` into Vectorize (marking `embedding_model`); if the embed/upsert call fails, returns `200` anyway and enqueues a `memory.run` job so the edit is still saved and indexed cleanly.
   - UI adds an inline edit action beside Delete in `TiboMemoryList` with optimistic update and rollback.
-- **Deleting memories:** `DELETE /agents/tibo-agent/me/memories/:id` deletes vector `m:<id>` from Vectorize (both `MEMORY_V2` and `MEMORY_LEGACY` during step 11) and hard-deletes the SQLite row.
-- **"Forget this" in chat:** keep the two-step `forget(refs?, about?)` tool, adding a SQLite `LIKE` fallback alongside Vectorize query on `about` so newly added or exact-name memories are always found even before Vectorize finishes indexing. Hard-deletes row + vector.
+- **Deleting memories & scrubbing day summaries:**
+  - `DELETE /agents/tibo-agent/me/memories/:id` deletes vector `m:<id>` from Vectorize (both `MEMORY_V2` and `MEMORY_LEGACY` during step 11) and hard-deletes the SQLite row.
+  - **Day-summary scrubbing:** because `day` summaries are embedded into `TiboMemoryV2` (`s:<YYYY-MM-DD>`) and searchable by `search_conversation`, deleting or forgetting a memory must also remove it from affected `day` summaries so it cannot resurface via summary vectors or "The story so far":
+    1. Before deleting the memory row, find affected `day` summary dates from the memory's `source_message_ids` timestamps plus a `summaries_fts` match on the memory's key terms (capped at e.g. 10 days).
+    2. If any affected `day` summary exists, enqueue a `memory.run` job (`trigger: "forget"`, passing `{ scrubDays, forgottenText }` in the queue payload — never stored long-term in DO SQLite).
+    3. In Phase 2 (stateless Queue Worker), make **one Flash-Lite call per affected day** to rewrite the `day` summary omitting any mention of the forgotten fact, commit the rewritten summary (updating `summaries` and `summaries_fts`, and marking its parent `month`/`year` rollup dirty if applicable), and **re-embed `s:<YYYY-MM-DD>`** into `TiboMemoryV2`.
+- **"Forget this" in chat:** keep the two-step `forget(refs?, about?)` tool, adding a SQLite `LIKE` fallback alongside Vectorize query on `about` so newly added or exact-name memories are always found even before Vectorize finishes indexing. Hard-deletes row + vector and triggers the same day-summary scrub above. Update `MEMORY_RULES` copy to: *"Forgetting removes the memory and scrubs it from summaries, not the original chat messages themselves."*
 - **Account deletion (`wipe()`):**
   - `TiboAgent.wipe()` closes WebSockets, unregisters from `JobScheduler`, deletes **every** vector ID ever written (`memories` — including superseded/expired rows whose earlier delete may have failed — plus `summaries` day vectors and legacy `message_chunks` until removed) in batches of 500 across **both** `MEMORY_V2` and `MEMORY_LEGACY` during the migration window, deletes R2 files, cancels any remaining legacy alarms, and calls `this.destroy()`. Throws on failure so `JobsQueue` retries.
   - Because `memoryCommit` verifies the DO lease **before** Phase 4 Vectorize upserts, an in-flight `memory.run` concurrent with `wipe()` fails at commit and never writes orphan vectors after deletion.
@@ -385,11 +394,11 @@ Zero-downtime, slice-based backfill from `TiboMemory` (1024d Qwen3) to `TiboMemo
 
 Split into four Claude Code sessions. Each session is self-contained, fits within the 7 GiB RAM rule (never run `tsc -b` or heavy builds while `alchemy dev` is running; run heavy checks one at a time), and uses one-line Conventional Commits under 72 chars.
 
-### Session 10a — `gemini-embedding-2` client, `TiboMemoryV2`, and live probe
+### Session 10a — `gemini-embedding-2` client, `TiboMemoryV2`, and live probes
 
 1. `feat: add gemini-embedding-2 client via AI Gateway` — implement `embedDocuments` / `embedQuery` in `api/src/tibo/embeddings.ts` with `createAI(...).routed(createGoogle(...).embedding("gemini-embedding-2"), ...)` (or direct `env.AI.fetch` fallback if probe finds an issue), `768` dims, prompt task prefixes (`title: ... | text: ...`, `task: search result | query: ...`), batching ≤100, and legacy Qwen3 exports kept for dual-read migration.
 2. `feat: provision TiboMemoryV2 768-dim Vectorize index` — add `MemoryIndexV2` + metadata indexes in `AgentWorker.ts` and `api/alchemy.run.ts`; bind `MEMORY_V2` alongside `MEMORY`.
-3. `feat: add dev embed-probe route for gemini-embedding-2` — `POST .../dev/embed-probe` to test single + batch embeddings, unit-norm check, cosine ranking, and AI Gateway BYOK logs (`byok: "default"`, `wholesale: false`) in `alchemy dev`.
+3. `feat: add dev embed-probe and decision-image probe routes` — `POST .../dev/embed-probe` to verify `gemini-embedding-2` (single + batch, unit-norm, cosine ranking, BYOK `byok: "default"` / `wholesale: false`) and verify `{ type: "image", data, mime_type, resolution }` on `google/gemini-decision-1` through AI Gateway in `alchemy dev` before building 10b/10c.
 
 **Tests:** unit tests in `api/src/tibo/embeddings.test.ts` (prefix formatting, batch chunking, dimension validation, gateway headers) + live `alchemy dev` probe before proceeding to 10b.
 
@@ -403,11 +412,11 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
 
 ### Session 10c — Stateless `memory.run` and `memory.migrate` on `JobsQueue`
 
-1. `feat: add stateless memory pipeline with decision gate` — `api/src/tibo/memory-pipeline.ts` implementing the 3-phase checkout → Queue Worker LLM/R2/embed → commit → Vectorize → markEmbedded flow, `gemini-decision-1` pre-extraction gate + image safety/memorability check, structured `Output.object` extraction/merge (single-call for ≤40 memories, 2-step + last-10-SQLite-rows for >40), periodic consolidation pass, and day-summary embedding.
-2. `feat: register memory.run and memory.migrate job handlers` — add both handlers to `api/src/jobs/handlers.ts` (`touchesNeon: false`, daily caps, `status: "more"` slicing, self-scheduled `daily` 24h delay) and extend `TiboJobTarget` + `api/src/agent.ts`.
-3. `refactor: move memory jobs to JobsQueue and remove alarms` — enqueue `memory.run` from `TiboAgent.exclusive()`, cancel legacy `runMemoryJobs` alarms once in `onStart()`, delete `api/src/tibo/memory-schedule.ts`, update `wipe()` to clear both indexes.
+1. `feat: add stateless memory pipeline with decision gate` — `api/src/tibo/memory-pipeline.ts` implementing the 3-phase checkout (10-min lease + `finally` release) → Queue Worker LLM/R2/embed → commit → Vectorize → markEmbedded flow, `gemini-decision-1` pre-extraction gate (`0.30` threshold + structured score logging) + image safety/memorability check (with note-then-classify fallback), structured `Output.object` extraction/merge (single-call for ≤40 memories, 2-step + last-10-SQLite-rows for >40), day-summary scrub + re-embed on `forget`/delete, periodic consolidation pass, and day-summary embedding.
+2. `feat: register memory.run and memory.migrate job handlers` — add both handlers to `api/src/jobs/handlers.ts` (`touchesNeon: false`, daily caps, `status: "more"` slicing, self-scheduled `daily` 24h delay, `trigger: "forget"` scrub payload) and extend `TiboJobTarget` + `api/src/agent.ts`.
+3. `refactor: move memory jobs to JobsQueue and remove alarms` — enqueue `memory.run` from `TiboAgent.exclusive()` and `forget`/`DELETE /memories/:id`, cancel legacy `runMemoryJobs` alarms once in `onStart()`, delete `api/src/tibo/memory-schedule.ts`, update `wipe()` to clear both indexes.
 
-**Tests:** `memory-pipeline.test.ts` (decision-gate skip vs pass, single-call merge, >40 reconcile, consolidation pass, lease conflict, wipe-during-flight leaves 0 orphan vectors, budget caps), `jobs.test.ts` (`touchesNeon: false` runtime guard, `status: "more"` slicing, `memory.migrate` cutover), plus `alchemy dev` end-to-end turn → queue → extract → recall verification.
+**Tests:** `memory-pipeline.test.ts` (decision-gate `< 0.30` skip vs pass + score logging, single-call merge, >40 reconcile, `forget` day-summary scrub + re-embed, consolidation pass, 10-min lease conflict & error release, wipe-during-flight leaves 0 orphan vectors, budget caps), `jobs.test.ts` (`touchesNeon: false` runtime guard, `status: "more"` slicing, `memory.migrate` cutover), plus `alchemy dev` end-to-end turn → queue → extract → recall → forget-scrub verification.
 
 ### Session 10d — Memory editing UI and docs
 
@@ -440,6 +449,6 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
    Showing the last 3–5 `day` summaries directly in "The story so far" replaces `week` with sharper recent context, and rolling `month` weekly (Sundays) + on close and `year` on month close cuts summary LLM calls ~70%.
    *Recommendation:* **Drop `week`; keep `day` (last 3–5), `month`, `year`.**
 7. **User memory controls & expired visibility:**
-   - Leave historical summaries untouched on single-memory "forget" and add a confirmed "Clear all memories" button in Settings?
+   - Single-memory `forget` / delete now scrubs affected `day` summaries and re-embeds their vectors (plus marks parent `month`/`year` rollups dirty) so forgotten facts cannot resurface via summary search. Should we also add a confirmed **"Clear all memories"** button in Settings → Tibo → Memory (and if cleared, keep or clear summaries)?
    - Hide expired plans/events automatically after the 7-day grace window (like superseded ones) or show a collapsed archive?
-   *Recommendation:* **Keep summaries untouched on single forget, add confirmed "Clear all", and hide expired memories automatically.**
+   *Recommendation:* **Add confirmed "Clear all memories" (clearing active memories + vectors while keeping diary summaries unless user deletes account) and hide expired memories automatically.**
