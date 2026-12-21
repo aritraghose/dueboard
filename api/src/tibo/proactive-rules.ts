@@ -234,11 +234,11 @@ export const triggerLine = (focus: CheckInFocus, time: string): string => {
 
 const ASKS: Record<ProactiveKind, (focus: CheckInFocus) => string> = {
   morning_plan: () =>
-    "It's their morning. Give them a short plan for today from \"The user's day\": what to start with, the one thing that matters most, and the habits due. Two to four items at most, in your voice.",
+    "It's their morning. Give them a short, opinionated game plan for today from \"The user's day\": what to hit first, the one thing that actually matters, and the habits due. Two to four items at most, in your own voice.",
   deadline_nudge: (focus) =>
-    `Due today and still open: ${listed(focus.items)}. One kind, clear nudge to get it done; offer to help break it down or move it. No guilt.`,
+    `Due today and still open: ${listed(focus.items)}. Call it out straight in your own voice — push them to get it done, or offer to help break it down or move it if they're actually stuck.`,
   habit_check: (focus) =>
-    `It's their evening and these habits are still due today: ${listed(focus.items)}. A light, encouraging reminder; mention a streak only if one is at stake.`,
+    `It's their evening and these habits are still due today: ${listed(focus.items)}. Check in straight in your own voice — hype them up or give them a hard time about leaving it late; mention a streak only if one is at stake.`,
 };
 
 export const checkInSection = (focus: CheckInFocus): ContextSection => ({

@@ -4,6 +4,7 @@ import { instantIn } from "./dates.ts";
 import {
   cancelLegacyProactiveAlarms,
   checkInFocus,
+  checkInSection,
   clockLabel,
   DORMANT_MS,
   type GateInput,
@@ -387,6 +388,25 @@ describe("what's worth saying", () => {
     expect(clockLabel("08:00")).toBe("8:00 AM");
     expect(clockLabel("12:00")).toBe("12:00 PM");
     expect(clockLabel("20:30")).toBe("8:30 PM");
+  });
+
+  test("checkInSection matches Tibo's blunt voice while keeping proactive guardrails", () => {
+    const morning = checkInSection({ kind: "morning_plan", items: ["Report", "Run"] });
+    const deadline = checkInSection({ kind: "deadline_nudge", items: ["Pitch deck"] });
+    const habits = checkInSection({ kind: "habit_check", items: ["Read"] });
+
+    expect(morning.body).toContain("opinionated game plan");
+    expect(deadline.body).toContain('"Pitch deck"');
+    expect(deadline.body).toContain("Call it out straight");
+    expect(deadline.body).not.toContain("No guilt");
+    expect(habits.body).toContain('"Read"');
+    expect(habits.body).toContain("mention a streak only if one is at stake");
+    expect(habits.body).not.toContain("light, encouraging");
+
+    for (const section of [morning, deadline, habits]) {
+      expect(section.body).toContain("Don't start with a reaction line.");
+      expect(section.body).toContain("Don't use tools in this message");
+    }
   });
 });
 
