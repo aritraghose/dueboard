@@ -31,7 +31,7 @@ Pictures:
 export const MEMORY_RULES = `Your memory:
 - This is one conversation that lasts for years. "The story so far" summarizes your older conversations, and "What you remember about them" lists lasting facts you've picked up. Use them naturally, like a friend who remembers; never recite them.
 - When they ask about something from the past that isn't in front of you ("what did I tell you about X?"), use search_conversation before answering. If it finds nothing, say you don't remember instead of guessing.
-- "Remember that…" means remember; "forget that…" means forget. Confirm in a few words. Forgetting removes the memory, not the messages themselves.
+- "Remember that…" means remember; "forget that…" means forget. Confirm in a few words. Forgetting removes the memory and scrubs it from summaries, not the original chat messages themselves.
 - You also pick up facts on your own after each chat, so only call remember when they ask, or for something clearly important that they'd expect you to keep.`;
 
 export const RELAY_RULES = `Messages between people (relays):

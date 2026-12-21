@@ -2,6 +2,17 @@ import type { TiboMemory, TiboMemoryKind } from "@dueboard/api/tibo";
 import { CalendarCheck2, CalendarClock, Heart, Info, type LucideIcon, Trash2, UserRound } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useTiboMemories } from "@/hooks/use-tibo-memories";
@@ -18,13 +29,21 @@ export const MEMORY_KIND: Record<TiboMemoryKind, { label: string; icon: LucideIc
 const MEMORIES_SHOWN = 20;
 
 export function TiboMemoryList({ labelledBy, compact = false }: { labelledBy?: string; compact?: boolean }) {
-  const { state, remove } = useTiboMemories();
+  const { state, remove, clearAll } = useTiboMemories();
   const [showAll, setShowAll] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const memories = state.status === "ready" ? state.memories : [];
   const shown = showAll ? memories : memories.slice(0, MEMORIES_SHOWN);
 
   const forget = async (memory: TiboMemory) => {
     if (!(await remove(memory))) toast.error("Couldn't delete that memory. Try again.");
+  };
+
+  const handleClearAll = async () => {
+    setClearing(true);
+    const ok = await clearAll();
+    setClearing(false);
+    if (!ok) toast.error("Couldn't clear memories. Try again.");
   };
 
   if (state.status === "loading") {
@@ -88,13 +107,42 @@ export function TiboMemoryList({ labelledBy, compact = false }: { labelledBy?: s
           );
         })}
       </ul>
-      {!showAll && memories.length > MEMORIES_SHOWN && (
-        <div className="py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+        {!showAll && memories.length > MEMORIES_SHOWN ? (
           <Button variant="ghost" size="sm" className="-mx-2.5" onClick={() => setShowAll(true)}>
             Show all {memories.length}
           </Button>
-        </div>
-      )}
+        ) : (
+          <span />
+        )}
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="-mx-2.5 text-muted-foreground hover:text-destructive"
+              disabled={clearing}
+            >
+              Clear all memories
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Clear all memories?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently deletes everything Tibo remembers about you along with its conversation summaries. Your
+                original chat messages stay untouched.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={clearing}>Cancel</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" disabled={clearing} onClick={() => void handleClearAll()}>
+                Clear all memories
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
     </>
   );
 }

@@ -797,6 +797,22 @@ export class MemoryStore {
   clear() {
     this.sql.exec(`DELETE FROM summaries; DELETE FROM memories; DELETE FROM memory_state;`);
   }
+
+  /**
+   * Clears all memories and summaries while advancing watermarks to `lastSeq` so old chat
+   * messages are never re-extracted or re-summarized, and invalidates any active lease so an
+   * in-flight memory run cannot write stale rows or vectors back.
+   */
+  clearMemoriesAndSummaries(lastSeq: number) {
+    this.sql.exec(`DELETE FROM summaries; DELETE FROM memories;`);
+    this.deleteState("dirty_rollups");
+    this.deleteState("last_consolidated_at");
+    this.deleteState("next_job_due_at");
+    this.deleteState("pending_vector_deletes");
+    this.clearLease();
+    if (lastSeq > this.getNumber("extracted_seq")) this.set("extracted_seq", lastSeq);
+    if (lastSeq > this.getNumber("summarized_seq")) this.set("summarized_seq", lastSeq);
+  }
 }
 
 // ─── 3-phase checkout / commit / embed bookends (used by stateless memory pipeline) ─────────────

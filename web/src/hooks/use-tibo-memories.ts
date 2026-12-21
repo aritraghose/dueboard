@@ -47,5 +47,18 @@ export function useTiboMemories() {
     return false;
   }, []);
 
-  return { state, remove };
+  const clearAll = useCallback(async (): Promise<boolean> => {
+    let previous: readonly TiboMemory[] = [];
+    setState((current) => {
+      if (current.status !== "ready") return current;
+      previous = current.memories;
+      return { status: "ready", memories: [] };
+    });
+    const response = await fetch(memoriesUrl(), { method: "DELETE" }).catch(() => null);
+    if (response?.ok) return true;
+    setState((current) => (current.status === "ready" ? { status: "ready", memories: previous } : current));
+    return false;
+  }, []);
+
+  return { state, remove, clearAll };
 }

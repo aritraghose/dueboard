@@ -119,7 +119,9 @@ import {
 import {
   attachmentSafetyInput,
   checkIncomingMessages,
+  clearAllMemories,
   deleteMemories,
+  findAffectedSummaryDays,
   forget,
   MemoryRefs,
   memoriesSection,
@@ -450,12 +452,29 @@ export class TiboAgent extends Agent<AgentEnv> {
         .map(({ id, text, kind, createdAt, updatedAt }) => ({ id, text, kind, createdAt, updatedAt }));
       return Response.json({ memories });
     }
+    if (route[0] === TIBO_MEMORIES_PATH && route.length === 1 && request.method === "DELETE") {
+      await clearAllMemories(this.env, this.memory, this.thread);
+      await this.jobScheduler()
+        .unregisterMemoryUser(this.name)
+        .catch((error: unknown) => console.error("Unregistering cleared memory user failed", error));
+      return Response.json({ ok: true });
+    }
     if (route[0] === TIBO_MEMORIES_PATH && route.length === 2 && request.method === "DELETE") {
       const memory = this.memory.memory(route[1]!);
       const expired = memory?.expiresAt !== null && memory !== null && memory.expiresAt <= Date.now();
       if (!memory || memory.status !== "active" || expired)
         return Response.json({ error: "Not found" }, { status: 404 });
+      const timeZone = this.memory.get("time_zone") ?? "UTC";
+      const scrubDays = findAffectedSummaryDays(this.memory, this.thread, memory, timeZone);
       await deleteMemories(this.env, this.memory, [memory.id]);
+      if (scrubDays.length > 0) {
+        await this.enqueueMemoryRun(0, "forget", { scrubDays, forgottenText: memory.text }).catch((error: unknown) =>
+          console.error("Enqueuing forget summary scrub failed", error),
+        );
+      }
+      void this.syncMemorySchedule().catch((error: unknown) =>
+        console.error("Syncing memory schedule after delete failed", error),
+      );
       return Response.json({ ok: true });
     }
     if (route[0] === TIBO_FILES_PATH && route.length === 1 && request.method === "POST") return this.upload(request);
@@ -1351,15 +1370,29 @@ export class TiboAgent extends Agent<AgentEnv> {
         confirmPending: confirmable ? (approve) => this.answerPending(pending.id, approve) : null,
         memory: {
           search: (input) => searchConversation(recall, refs, input),
-          remember: async (input) =>
-            (
-              await remember(recall, refs, {
-                ...input,
-                sourceMessageId: latestUserMessage?.id ?? null,
-                turn: { userText: turnUserText, readUntrusted: ledger.readUntrusted },
-              })
-            ).answer,
-          forget: async (input) => (await forget(recall, refs, input)).answer,
+          remember: async (input) => {
+            const res = await remember(recall, refs, {
+              ...input,
+              sourceMessageId: latestUserMessage?.id ?? null,
+              turn: { userText: turnUserText, readUntrusted: ledger.readUntrusted },
+            });
+            if (res.memory?.expiresAt !== null && res.memory !== null) {
+              void this.syncMemorySchedule().catch((error: unknown) =>
+                console.error("Syncing memory schedule after remember failed", error),
+              );
+            }
+            return res.answer;
+          },
+          forget: async (input) => {
+            const res = await forget(recall, refs, input);
+            for (const scrub of res.scrubs) {
+              await this.enqueueMemoryRun(0, "forget", {
+                scrubDays: scrub.days,
+                forgottenText: scrub.forgottenText,
+              }).catch((error: unknown) => console.error("Enqueuing forget summary scrub failed", error));
+            }
+            return res.answer;
+          },
         },
         reminders: this.reminderTools(profile.timeZone, today),
         relays: this.relayTools(unansweredText(recent)),

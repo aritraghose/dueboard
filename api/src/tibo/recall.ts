@@ -379,19 +379,66 @@ export async function remember(
   };
 }
 
+export const FORGET_SCRUB_MAX_DAYS = 10;
+
+export interface ForgetScrubTask {
+  readonly days: readonly string[];
+  readonly forgottenText: string;
+}
+
+/**
+ * Finds day summaries that may mention a memory being forgotten:
+ * days from the memory's source messages plus summaries_fts matches on the memory's key terms.
+ */
+export function findAffectedSummaryDays(
+  store: MemoryStore,
+  thread: Thread,
+  memory: Pick<MemoryRow, "text" | "sourceMessageIds">,
+  timeZone: string,
+  limit = FORGET_SCRUB_MAX_DAYS,
+): string[] {
+  const days = new Set<string>();
+  for (const messageId of memory.sourceMessageIds) {
+    const message = thread.get(messageId);
+    if (!message) continue;
+    const day = dayIn(timeZone, new Date(message.createdAt));
+    if (store.summary("day", day)) days.add(day);
+  }
+  const match = ftsQuery(memory.text);
+  if (match) {
+    for (const hit of store.searchSummaries(match, { level: "day", limit })) {
+      days.add(hit.periodStart);
+    }
+  }
+  return [...days].sort((a, b) => b.localeCompare(a)).slice(0, limit);
+}
+
 export async function forget(ctx: RecallContext, refs: MemoryRefs, input: { refs: readonly string[]; about?: string }) {
   const chosen = ctx.store.activeMemories(refs.resolve(input.refs));
   if (chosen.length > 0) {
+    const scrubs: ForgetScrubTask[] = [];
+    for (const memory of chosen) {
+      const days = findAffectedSummaryDays(ctx.store, ctx.thread, memory, ctx.timeZone);
+      if (days.length > 0) scrubs.push({ days, forgottenText: memory.text });
+    }
     await deleteMemories(
       ctx.env,
       ctx.store,
       chosen.map((memory) => memory.id),
     );
-    return { forgotten: chosen, answer: { status: "forgotten", memories: chosen.map((memory) => memory.text) } };
+    return {
+      forgotten: chosen,
+      scrubs,
+      answer: { status: "forgotten", memories: chosen.map((memory) => memory.text) },
+    };
   }
   const about = input.about?.trim();
   if (!about) {
-    return { forgotten: [], answer: { error: "Say which memory: pass refs, or `about` to look it up first." } };
+    return {
+      forgotten: [],
+      scrubs: [] as ForgetScrubTask[],
+      answer: { error: "Say which memory: pass refs, or `about` to look it up first." },
+    };
   }
 
   let vectorFound: MemoryRow[] = [];
@@ -420,6 +467,7 @@ export async function forget(ctx: RecallContext, refs: MemoryRefs, input: { refs
   );
   return {
     forgotten: [],
+    scrubs: [] as ForgetScrubTask[],
     answer:
       found.length > 0
         ? {
@@ -435,6 +483,16 @@ export async function deleteMemories(env: MemoryEnv, store: MemoryStore, ids: re
   if (ids.length === 0) return;
   await env.MEMORY.deleteByIds(ids.map(memoryVectorId));
   for (const id of ids) store.deleteMemory(id);
+}
+
+/** Deletes all memories, all summaries, and every memory + day-summary vector, advancing watermarks so nothing resurrects. */
+export async function clearAllMemories(env: MemoryEnv, store: MemoryStore, thread: Thread) {
+  const vectorIds = store.allVectorIds();
+  for (let start = 0; start < vectorIds.length; start += 500) {
+    await env.MEMORY.deleteByIds(vectorIds.slice(start, start + 500));
+  }
+  store.clearMemoriesAndSummaries(thread.lastSeq());
+  return { deletedVectors: vectorIds.length };
 }
 
 // ─── Incoming message & attachment safety helpers ───────────────────────────────────────────────
