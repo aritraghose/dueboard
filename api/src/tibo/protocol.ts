@@ -189,12 +189,27 @@ export const TIBO_LOW_USAGE = 30;
 export const TIBO_MEMORY_KINDS = ["fact", "preference", "person", "event", "plan"] as const;
 export type TiboMemoryKind = (typeof TIBO_MEMORY_KINDS)[number];
 
+export const TIBO_MEMORY_SOURCES = ["auto", "explicit", "user_edit"] as const;
+export type TiboMemorySource = (typeof TIBO_MEMORY_SOURCES)[number];
+
+export const TIBO_MEMORY_MIN_LENGTH = 3;
+export const TIBO_MEMORY_MAX_LENGTH = 300;
+
 export interface TiboMemory {
   readonly id: string;
   readonly text: string;
   readonly kind: TiboMemoryKind;
+  readonly source: TiboMemorySource;
+  readonly eventDate: string | null;
+  readonly expiresAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export interface TiboMemoryPatch {
+  readonly text?: string;
+  readonly kind?: TiboMemoryKind;
+  readonly eventDate?: string | null;
 }
 
 export const TIBO_MEMORIES_PATH = "memories";

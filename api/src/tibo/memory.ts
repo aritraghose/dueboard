@@ -14,7 +14,13 @@ import {
   periodStart,
   type SummaryLevel,
 } from "./memory-rules.ts";
-import type { TiboMemory, TiboMemoryKind, TiboMessage } from "./protocol.ts";
+import {
+  TIBO_MEMORY_SOURCES,
+  type TiboMemory,
+  type TiboMemoryKind,
+  type TiboMemorySource,
+  type TiboMessage,
+} from "./protocol.ts";
 import type { Thread } from "./thread.ts";
 
 export interface MemoryEnv {
@@ -72,8 +78,8 @@ CREATE TABLE IF NOT EXISTS memory_state (
 export const MEMORY_STATUSES = ["active", "superseded", "expired"] as const;
 export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
 
-export const MEMORY_SOURCES = ["auto", "explicit", "user_edit"] as const;
-export type MemorySource = (typeof MEMORY_SOURCES)[number];
+export const MEMORY_SOURCES = TIBO_MEMORY_SOURCES;
+export type MemorySource = TiboMemorySource;
 
 /** Single 10-minute lease held by an in-flight background memory run. */
 export const JOB_LEASE_MS = 10 * 60_000;
@@ -213,6 +219,7 @@ export interface MemoryUpdatePatch {
   readonly eventDate?: string | null;
   readonly expiresAt?: number | null;
   readonly sourceMessageIds?: readonly string[];
+  readonly resetEmbedding?: boolean;
   readonly now?: number;
 }
 
@@ -625,8 +632,11 @@ export class MemoryStore {
   }
 
   updateMemory(id: string, patch: MemoryUpdatePatch): MemoryRow | null {
+    const now = patch.now ?? Date.now();
     const existing = this.memory(id);
-    if (!existing || existing.status !== "active") return null;
+    if (!existing || existing.status !== "active" || (existing.expiresAt !== null && existing.expiresAt <= now)) {
+      return null;
+    }
     const text = patch.text ?? existing.text;
     const kind = patch.kind ?? existing.kind;
     const importance = patch.importance !== undefined ? clampImportance(patch.importance) : existing.importance;
@@ -636,7 +646,7 @@ export class MemoryStore {
     const sources = patch.sourceMessageIds
       ? [...new Set([...existing.sourceMessageIds, ...patch.sourceMessageIds])].slice(-20)
       : existing.sourceMessageIds;
-    const needsReembed = text !== existing.text || kind !== existing.kind;
+    const needsReembed = patch.resetEmbedding === true || text !== existing.text || kind !== existing.kind;
     const row = this.sql
       .exec<MemoryDbRow>(
         `UPDATE memories
@@ -651,7 +661,7 @@ export class MemoryStore {
         eventDate,
         expiresAt,
         JSON.stringify(sources),
-        patch.now ?? Date.now(),
+        now,
         needsReembed ? 1 : 0,
         id,
       )

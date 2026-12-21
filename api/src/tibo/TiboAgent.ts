@@ -68,6 +68,7 @@ import {
   memoryMarkEmbedded as markMemoryStoreEmbedded,
   memoryReleaseLease as releaseMemoryStoreLease,
 } from "./memory.ts";
+import { handleMemoriesRequest } from "./memory-routes.ts";
 import {
   cancelLegacyMemoryAlarms,
   estimateTokens,
@@ -104,13 +105,11 @@ import {
   TIBO_MAX_ATTACHMENTS,
   TIBO_MAX_BUBBLES,
   TIBO_MEDIA_LIMIT,
-  TIBO_MEMORIES_LIMIT,
   TIBO_MEMORIES_PATH,
   TIBO_OLDER_PAGE,
   type TiboAttachment,
   type TiboClientFrame,
   type TiboConfirm,
-  type TiboMemory,
   type TiboMessage,
   type TiboReceipt,
   type TiboServerFrame,
@@ -119,9 +118,6 @@ import {
 import {
   attachmentSafetyInput,
   checkIncomingMessages,
-  clearAllMemories,
-  deleteMemories,
-  findAffectedSummaryDays,
   forget,
   MemoryRefs,
   memoriesSection,
@@ -446,36 +442,17 @@ export class TiboAgent extends Agent<AgentEnv> {
     const [, , , , ...rest] = new URL(request.url).pathname.split("/");
     const route = rest.map(decodeURIComponent);
 
-    if (route[0] === TIBO_MEMORIES_PATH && route.length === 1 && request.method === "GET") {
-      const memories: TiboMemory[] = this.memory
-        .listActive(TIBO_MEMORIES_LIMIT)
-        .map(({ id, text, kind, createdAt, updatedAt }) => ({ id, text, kind, createdAt, updatedAt }));
-      return Response.json({ memories });
-    }
-    if (route[0] === TIBO_MEMORIES_PATH && route.length === 1 && request.method === "DELETE") {
-      await clearAllMemories(this.env, this.memory, this.thread);
-      await this.jobScheduler()
-        .unregisterMemoryUser(this.name)
-        .catch((error: unknown) => console.error("Unregistering cleared memory user failed", error));
-      return Response.json({ ok: true });
-    }
-    if (route[0] === TIBO_MEMORIES_PATH && route.length === 2 && request.method === "DELETE") {
-      const memory = this.memory.memory(route[1]!);
-      const expired = memory?.expiresAt !== null && memory !== null && memory.expiresAt <= Date.now();
-      if (!memory || memory.status !== "active" || expired)
-        return Response.json({ error: "Not found" }, { status: 404 });
-      const timeZone = this.memory.get("time_zone") ?? "UTC";
-      const scrubDays = findAffectedSummaryDays(this.memory, this.thread, memory, timeZone);
-      await deleteMemories(this.env, this.memory, [memory.id]);
-      if (scrubDays.length > 0) {
-        await this.enqueueMemoryRun(0, "forget", { scrubDays, forgottenText: memory.text }).catch((error: unknown) =>
-          console.error("Enqueuing forget summary scrub failed", error),
-        );
-      }
-      void this.syncMemorySchedule().catch((error: unknown) =>
-        console.error("Syncing memory schedule after delete failed", error),
-      );
-      return Response.json({ ok: true });
+    if (route[0] === TIBO_MEMORIES_PATH) {
+      const response = await handleMemoriesRequest(route, request, {
+        env: this.env,
+        userId: this.name,
+        store: this.memory,
+        thread: this.thread,
+        enqueueMemoryRun: (delaySeconds, trigger, extra) => this.enqueueMemoryRun(delaySeconds, trigger, extra),
+        syncMemorySchedule: (now) => this.syncMemorySchedule(now),
+        unregisterMemoryUser: () => this.jobScheduler().unregisterMemoryUser(this.name),
+      });
+      if (response) return response;
     }
     if (route[0] === TIBO_FILES_PATH && route.length === 1 && request.method === "POST") return this.upload(request);
     if (route[0] === TIBO_FILES_PATH && route.length === 1 && request.method === "GET") {
