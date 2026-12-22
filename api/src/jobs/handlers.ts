@@ -3,7 +3,7 @@ import { type MemoryAgentRpc, runMemoryPipeline } from "../tibo/memory-pipeline.
 import { MEMORY_RUN_DAILY_CAP } from "../tibo/memory-rules.ts";
 import { createJobRegistry, type JobRegistry } from "./registry.ts";
 import { proactiveRegistrationOf } from "./scheduler-rules.ts";
-import type { JobHandler } from "./types.ts";
+import type { JobHandler, TiboJobTarget } from "./types.ts";
 
 export const MAINTENANCE_DAILY_CAP = 1000;
 export const PROACTIVE_CHECKIN_DAILY_CAP = 3;
@@ -72,6 +72,18 @@ export const relaySyncHandler: JobHandler<"relay.sync"> = {
   },
 };
 
+// Agent.destroy() deletes all storage, then aborts the Durable Object with this reason. The abort can beat
+// the RPC reply, so a finished wipe reaches us as a rejection. It is only scheduled after the deletion.
+const AGENT_DESTROYED = "destroyed";
+
+async function wipeTiboAgent(agent: Pick<TiboJobTarget, "wipe">): Promise<void> {
+  try {
+    await agent.wipe();
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== AGENT_DESTROYED) throw error;
+  }
+}
+
 export const tiboWipeHandler: JobHandler<"tibo.wipe"> = {
   type: "tibo.wipe",
   touchesNeon: true,
@@ -81,7 +93,7 @@ export const tiboWipeHandler: JobHandler<"tibo.wipe"> = {
       return { status: "retry", error: "DomainWorker binding unavailable" };
     }
     const agent = await ctx.getTiboAgent(job.payload.userId);
-    await agent.wipe();
+    await wipeTiboAgent(agent);
     await ctx.domain.wipesDone([job.payload.userId]);
     return { status: "done" };
   },

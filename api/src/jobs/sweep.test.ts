@@ -386,6 +386,69 @@ describe("maintenance job handlers and idempotent re-delivery", () => {
     expect(clearedWipes).toEqual(["u-del", "u-del"]);
   });
 
+  describe("tibo.wipe", () => {
+    async function runWipe(options: { wipe: () => Promise<unknown>; wipesDone?: () => Promise<{ ok: true }> }) {
+      const cleared: string[][] = [];
+      const domain = {
+        wipesDone: async (userIds: readonly string[]) => {
+          cleared.push([...userIds]);
+          return options.wipesDone ? options.wipesDone() : { ok: true as const };
+        },
+      } as unknown as DomainBinding;
+      const message = makeMessage(
+        createJobEnvelope({
+          type: "tibo.wipe",
+          userId: "u-del",
+          payload: { userId: "u-del" },
+          idempotencyKey: "tibo.wipe:u-del",
+          enqueuedAt: 1000,
+        }),
+      );
+      const logs = makeLogCollector();
+      const { results } = await dispatchJobBatch(
+        { queue: "jobs", messages: [message] },
+        {
+          registry: createDefaultJobRegistry(),
+          enqueue: async () => {},
+          getTiboAgent: async () => ({
+            deliverEvents: async () => ({ ok: true as const }),
+            relaySync: async () => ({ ok: true }),
+            wipe: options.wipe,
+            proactiveCheckIn: async () => ({ status: "done" as const }),
+          }),
+          domain,
+          logSink: logs.sink,
+          now: () => 2000,
+        },
+      );
+      return { outcome: results[0]?.outcome, acked: message.acked, cleared, log: logs.entries[0]?.entry };
+    }
+
+    test("treats the abort from destroy() as a finished wipe", async () => {
+      const result = await runWipe({ wipe: () => Promise.reject(new Error("destroyed")) });
+      expect(result).toMatchObject({ outcome: "done", acked: true, cleared: [["u-del"]] });
+    });
+
+    test("retries any other wipe error and keeps the pending wipe", async () => {
+      const result = await runWipe({ wipe: () => Promise.reject(new Error("Vectorize delete failed: destroyed")) });
+      expect(result).toMatchObject({ outcome: "retry", acked: false, cleared: [] });
+      expect(result.log).toMatchObject({ error: "Vectorize delete failed: destroyed" });
+    });
+
+    test("finishes when wipe() resolves", async () => {
+      const result = await runWipe({ wipe: async () => undefined });
+      expect(result).toMatchObject({ outcome: "done", acked: true, cleared: [["u-del"]] });
+    });
+
+    test("retries when wipesDone fails, even with the destroy() message", async () => {
+      const result = await runWipe({
+        wipe: () => Promise.reject(new Error("destroyed")),
+        wipesDone: () => Promise.reject(new Error("destroyed")),
+      });
+      expect(result).toMatchObject({ outcome: "retry", acked: false, cleared: [["u-del"]] });
+    });
+  });
+
   test("static guard: touchesNeon: false handlers in handlers.ts never reference DomainWorker", () => {
     const source = readFileSync(join(import.meta.dirname, "handlers.ts"), "utf8");
     const registry = createDefaultJobRegistry();
