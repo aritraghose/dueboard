@@ -548,7 +548,7 @@ function DayBody({
         className="-mt-1"
       />
 
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="relative flex min-h-14 flex-1 flex-col">
         <section aria-label="Tasks" className="isolate -mx-2 flex min-h-0 flex-1 flex-col overflow-y-auto px-0.5 pb-14">
           {view.show === "habits" ? (
             showHabits ? (
@@ -622,7 +622,8 @@ function DayBody({
           {
             value: "sessions",
             label: <Counted label="Sessions" count={daySessions ? daySessions.length : null} />,
-            contentClassName: date === today ? "max-h-[min(26rem,52dvh)]!" : undefined,
+            contentClassName:
+              date === today ? "max-h-[min(26rem,52dvh)]! max-md:max-h-[clamp(11rem,100dvh-30rem,26rem)]!" : undefined,
             content:
               date === today ? (
                 <SessionWidget sessions={daySessions} />
