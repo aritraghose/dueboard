@@ -1,3 +1,4 @@
+import { waitUntil } from "cloudflare:workers";
 import {
   ASK_AGENT,
   ASK_DOCUMENT_CONVERT_PATH,
@@ -46,9 +47,16 @@ export default createServerEntry({
 
     const limited = await limitBody(request);
     if (limited instanceof Response) return limited;
-    return await handler.fetch(limited);
+    // A visitor who leaves early cancels their request. The router shares each route's code import between
+    // requests, so an import cancelled halfway would leave that route hanging for everybody after them.
+    // Every render therefore runs to its end.
+    const page = Promise.resolve(handler.fetch(new Request(limited, { signal: null })));
+    waitUntil(page.then(noop, noop));
+    return await page;
   },
 });
+
+const noop = () => {};
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
