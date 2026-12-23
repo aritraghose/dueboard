@@ -206,7 +206,7 @@ function LiveFeed({
         {end}
         {groups.map((group) => (
           <section key={group.date} aria-label={formatDay(group.date, today)} className="flex flex-col">
-            <h3 className="sticky top-0 z-10 py-1.5 text-center text-xs font-medium text-muted-foreground dark:bg-card/90 dark:backdrop-blur-sm">
+            <h3 className="sticky top-0 z-10 mx-auto w-fit rounded-full px-3 py-1.5 text-center text-xs font-medium text-muted-foreground dark:bg-card/90 dark:backdrop-blur-sm">
               {dayLabel(group.date, today)}
             </h3>
             <ol className="flex flex-col gap-0.5 pb-2">

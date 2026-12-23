@@ -114,6 +114,8 @@
   --sky-low: oklch(0.925 0.05 188);
   --star: rgb(245 245 245 / 30%);
   --page-gradient: linear-gradient(180deg, var(--sky-high) 0%, var(--sky-mid) 45%, var(--sky-low) 100%);
+  --card-cloud: url("./assets/cloud-light.png");
+  --card-cloud-position: right bottom;
   --card-gradient: linear-gradient(
     180deg,
     oklch(0.988 0.028 88) 0%,
@@ -409,6 +411,10 @@
   --input: #292929;
   --ring: #737373;
   --page-gradient: linear-gradient(180deg, #0c0c0c 0%, #060606 100%);
+  --card-cloud: url("./assets/cloud-dark.png");
+  /* Slides the cloud partly out of cards under about 520 px wide or 340 px tall, so it never fills
+     one. Percentages here are of the card minus the 1200 x 800 px cloud. */
+  --card-cloud-position: calc(100% + max(0px, -230px - 35%)) calc(100% + max(0px, -160px - 35%));
   --card-gradient: var(--page-gradient);
   --card-shadow: 0 1px 2px rgb(0 0 0 / 70%), 0 6px 16px -6px rgb(0 0 0 / 80%), inset 0 1px 0 rgb(255 255 255 / 3%);
   --cream: #1f1f1f;
@@ -526,6 +532,22 @@
   .bg-card,
   .bg-popover {
     background-image: var(--card-gradient);
+  }
+  /* Cards carry a dithered pixel cloud in the bottom right corner, in 2 px cells. Pills and
+     placeholders (data-loading) stay plain. Drawn by design/pixel-cloud/generate.ts. */
+  .bg-card:not(.rounded-full, [data-loading], :has(> [data-loading])) {
+    background-image: var(--card-cloud), var(--card-gradient);
+    background-position:
+      var(--card-cloud-position),
+      0 0;
+    background-repeat: no-repeat;
+    background-size:
+      1200px auto,
+      auto;
+    image-rendering: pixelated;
+    > * {
+      image-rendering: auto;
+    }
   }
   html {
     @apply font-sans;
