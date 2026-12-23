@@ -2,11 +2,11 @@ import type { Tag } from "@dueboard/api/rpc";
 import { createFileRoute } from "@tanstack/react-router";
 import { PencilIcon } from "lucide-react";
 import { useState } from "react";
+import { LoadingRows } from "@/components/loading-rows";
 import { CreateButton, Page, PageHeader } from "@/components/page";
 import { TagChip } from "@/components/tag-chip";
 import { TagDialog, type TagDialogTarget } from "@/components/tag-dialog";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { useKeyShortcut } from "@/hooks/use-key-shortcut";
 import { useTags } from "@/hooks/use-tasks";
 
@@ -35,7 +35,7 @@ function Tags() {
       <div className="flex w-full flex-col gap-6 pb-8">
         <TagSection title="Your tags" description="Deleting one moves its tasks to default.">
           {!tags ? (
-            <Skeleton className="h-24 w-full" />
+            <LoadingRows rows={2} meta={false} end="h-5 w-16" className="divide-y" rowClassName="py-4" />
           ) : own.length > 0 ? (
             <TagList tags={own} onEdit={edit} />
           ) : (
@@ -43,7 +43,11 @@ function Tags() {
           )}
         </TagSection>
         <TagSection title="Built-in tags" description="You can recolor these, not rename them.">
-          {tags ? <TagList tags={system} onEdit={edit} /> : <Skeleton className="h-20 w-full" />}
+          {tags ? (
+            <TagList tags={system} onEdit={edit} />
+          ) : (
+            <LoadingRows rows={3} meta={false} end="h-5 w-16" className="divide-y" rowClassName="py-4" />
+          )}
         </TagSection>
       </div>
       <TagDialog target={target} open={open} onOpenChange={setOpen} />

@@ -19,7 +19,14 @@ import {
 import { LayoutGroup } from "motion/react";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
 import { DayStepper, NowClock } from "@/components/day-navigator";
-import { Counted, EmptyState, SettledState, TaskRowsSkeleton } from "@/components/day-states";
+import {
+  Counted,
+  EmptyState,
+  InlineGoalsSkeleton,
+  InlineHabitsSkeleton,
+  SettledState,
+  TaskRowsSkeleton,
+} from "@/components/day-states";
 import { SessionIndicator, SessionList, SessionWidget } from "@/components/focus-session";
 import { CompletedGoals, DayGoalCards } from "@/components/goal-progress";
 import { DueHabits, SettledHabits } from "@/components/habit-section";
@@ -272,7 +279,7 @@ function Now() {
             onEditGoal={goalDialog.openGoal}
           />
         ) : (
-          <TaskRowsSkeleton />
+          <TaskRowsSkeleton fill="page" />
         )}
         {dialogs}
       </main>
@@ -347,7 +354,7 @@ function Now() {
                   onNew={newItem}
                 />
               ) : (
-                <DayBodySkeleton />
+                <DayBodySkeleton show={view.show} />
               )}
             </CardContent>
           </Card>
@@ -363,7 +370,11 @@ function Now() {
           )}
         >
           <CardGlow />
-          {liveVisible && <LiveCard className={cardClass} showTodayNotes onCollapse={() => setLiveCollapsed(true)} />}
+          {liveVisible ? (
+            <LiveCard className={cardClass} showTodayNotes onCollapse={() => setLiveCollapsed(true)} />
+          ) : (
+            <Card aria-hidden="true" className={cardClass} />
+          )}
         </TabsContent>
       </Tabs>
     </main>
@@ -431,7 +442,9 @@ function DayBody({
 
   const habitsInline = view.show === "all" && dueHabits > 0;
   const goalsInline = view.show === "all" && activeGoals > 0;
-  const inlineBelow = habitsInline || goalsInline;
+  const habitsWaiting = view.show === "all" && showHabits && !habits.loaded && !habits.failed;
+  const goalsWaiting = view.show === "all" && showGoals && !goals.loaded && !goals.failed;
+  const inlineBelow = habitsInline || goalsInline || habitsWaiting || goalsWaiting;
   const settledCount =
     tasksLoaded && habits.loaded && goals.loaded ? settledList.length + settledHabits + completedGoals : null;
   const sessionGoing = date === today && Boolean(activeSession);
@@ -450,7 +463,7 @@ function DayBody({
       </Button>
     </EmptyState>
   ) : !dayLoaded ? (
-    <TaskRowsSkeleton />
+    <TasksSkeleton show={view.show} />
   ) : open.length > 0 ? (
     view.group === "tag" ? (
       groupByTag(open, tagList ?? []).map(({ tag, tasks }) => (
@@ -473,7 +486,7 @@ function DayBody({
       <TaskList tasks={open} label={`Tasks ${onDay}`} {...rowProps} />
     )
   ) : view.show === "all" && settledCount === null ? (
-    <TaskRowsSkeleton />
+    <TasksSkeleton show={view.show} />
   ) : view.show === "all" && everythingSettled ? (
     <SettledState>Everything {onDay} is settled.</SettledState>
   ) : dayTasks.length > 0 ? (
@@ -552,12 +565,14 @@ function DayBody({
           ) : (
             <>
               {tasksBody}
+              {habitsWaiting && <InlineHabitsSkeleton />}
               {habitsInline && (
                 <section aria-label="Habits" className="flex flex-col gap-2 pt-4">
                   <h3 className="px-2 text-xs font-medium text-muted-foreground">Habits</h3>
                   <DueHabits habits={habits} date={date} today={today} onEdit={onEditHabit} allChecked={false} />
                 </section>
               )}
+              {goalsWaiting && <InlineGoalsSkeleton />}
               {goalsInline && (
                 <section aria-label="Goals" className="flex flex-col gap-2 px-2 pt-4">
                   <h3 className="text-xs font-medium text-muted-foreground">Goals</h3>
@@ -672,7 +687,7 @@ function HabitsView({
       </EmptyState>
     );
   }
-  if (!habits.loaded) return <TaskRowsSkeleton />;
+  if (!habits.loaded) return <TaskRowsSkeleton fill="pane" />;
   if (habits.due.length === 0 && habits.settled.length === 0) {
     return (
       <EmptyState>
@@ -711,7 +726,7 @@ function GoalsView({
       </EmptyState>
     );
   }
-  if (!goals.loaded) return <TaskRowsSkeleton />;
+  if (!goals.loaded) return <TaskRowsSkeleton fill="pane" />;
   if (goals.active.length === 0 && goals.celebrating.size === 0) {
     return goals.completed.length > 0 ? (
       <SettledState>All goals {onDay} completed.</SettledState>
@@ -781,10 +796,21 @@ function DaySummary({ items, empty }: { items: readonly SummaryItem[] | null; em
   );
 }
 
-function DayBodySkeleton() {
+/** On All, habits and goals follow the tasks, so the task rows leave them room. */
+function TasksSkeleton({ show }: { show: ViewOptions["show"] }) {
+  return show === "all" ? <TaskRowsSkeleton rows={4} /> : <TaskRowsSkeleton fill="pane" />;
+}
+
+function DayBodySkeleton({ show }: { show: ViewOptions["show"] }) {
   return (
-    <div className="flex-1">
-      <TaskRowsSkeleton />
+    <div className="-mx-2 flex min-h-0 flex-1 flex-col overflow-hidden px-0.5">
+      <TasksSkeleton show={show} />
+      {show === "all" && (
+        <>
+          <InlineHabitsSkeleton />
+          <InlineGoalsSkeleton />
+        </>
+      )}
     </div>
   );
 }
@@ -796,7 +822,7 @@ function CardGlow() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute -inset-x-1.5 top-6 -bottom-3 -z-10 rounded-3xl bg-(image:--card-glow) blur-xl"
+      className="pointer-events-none absolute -inset-x-1.5 top-6 -bottom-1.5 -z-10 rounded-3xl bg-(image:--card-glow) blur-xl"
     />
   );
 }

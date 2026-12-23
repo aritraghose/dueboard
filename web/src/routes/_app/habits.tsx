@@ -17,6 +17,7 @@ import {
 import { lazy, Suspense, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { HabitRing } from "@/components/habit-ring";
+import { LoadingRows } from "@/components/loading-rows";
 import { CreateButton, Page, PageEmpty, PageHeader } from "@/components/page";
 import {
   AlertDialog,
@@ -37,7 +38,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTimeZone } from "@/hooks/use-bootstrap";
 import { useHabitDialog } from "@/hooks/use-habit-dialog";
@@ -379,16 +379,12 @@ function HabitActions({ summary, onEdit }: { summary: HabitSummary; onEdit: () =
 
 function HabitsSkeleton() {
   return (
-    <div className="flex flex-col divide-y" aria-hidden="true">
-      {[60, 40, 52].map((width) => (
-        <div key={width} className="flex items-center gap-3 py-4">
-          <Skeleton className="size-9 rounded-full" />
-          <div className="flex flex-1 flex-col gap-2">
-            <Skeleton className="h-4" style={{ width: `${width}%` }} />
-            <Skeleton className="h-3 w-32" />
-          </div>
-        </div>
-      ))}
-    </div>
+    <LoadingRows
+      fill="page"
+      lead="size-9"
+      end="h-20 w-36 max-md:hidden"
+      className="divide-y"
+      rowClassName="py-4 md:gap-6"
+    />
   );
 }

@@ -9,10 +9,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { TrophyIcon } from "lucide-react";
+import { LoadingRows } from "@/components/loading-rows";
 import { Page, PageEmpty, PageHeader } from "@/components/page";
 import { PersonAvatar } from "@/components/person-avatar";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { leaderboardAtom, useSocialActions } from "@/hooks/use-social";
 import { cn } from "@/lib/utils";
@@ -119,15 +119,13 @@ function Board({ scope, period }: { scope: LeaderboardScope; period: Leaderboard
   }
   if (!AsyncResult.isSuccess(result)) {
     return (
-      <div className="flex flex-col gap-3 rounded-xl border bg-card p-4" aria-hidden="true">
-        {[0, 1, 2, 3].map((index) => (
-          <div key={index} className="flex items-center gap-3">
-            <Skeleton className="h-4 w-6" />
-            <Skeleton className="size-8 rounded-full" />
-            <Skeleton className="h-4 w-40" />
-          </div>
-        ))}
-      </div>
+      <LoadingRows
+        fill="page"
+        lead="size-8"
+        end="h-4 w-12"
+        className="divide-y rounded-xl border bg-card px-2 shadow-(--card-shadow)"
+        rowClassName="py-2.5 pr-2 pl-12"
+      />
     );
   }
 

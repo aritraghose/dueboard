@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { LoadingRows } from "@/components/loading-rows";
 import { NoteComposer, NoteCountdown, type PendingNote } from "@/components/note-composer";
 import { Page, PageEmpty, PageHeader } from "@/components/page";
 import {
@@ -578,11 +579,14 @@ function LoadFailed({ onRetry }: { onRetry: () => void }) {
 
 function ListSkeleton() {
   return (
-    <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading notes">
-      <Skeleton className="h-5 w-40" />
-      {[0, 1, 2].map((row) => (
-        <Skeleton key={row} className="h-8 w-full" />
-      ))}
+    <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading notes">
+      <Skeleton className="mx-1 h-5 w-40" />
+      <LoadingRows
+        fill="page"
+        lead="size-8"
+        className="[--loading-extra:8.5rem] divide-y rounded-xl border bg-card shadow-(--card-shadow)"
+        rowClassName="px-3.5 py-4"
+      />
     </div>
   );
 }

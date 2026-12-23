@@ -436,9 +436,9 @@ function GoalActions({ goal, onEdit }: { goal: Goal; onEdit: () => void }) {
 
 function GoalsSkeleton() {
   return (
-    <div className="flex flex-col divide-y" aria-hidden="true">
-      {[60, 40, 52].map((width) => (
-        <div key={width} className="flex flex-col gap-2.5 py-4">
+    <div className="flex loading-page flex-col divide-y loading-fade" aria-hidden="true">
+      {[52, 38, 64, 45, 58, 34, 49, 61, 41, 55].map((width) => (
+        <div key={width} className="flex flex-col shrink-0 gap-2.5 py-4">
           <Skeleton className="h-4" style={{ width: `${width}%` }} />
           <Skeleton className="h-2 w-full rounded-full" />
           <Skeleton className="h-3 w-32" />

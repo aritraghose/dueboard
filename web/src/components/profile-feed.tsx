@@ -3,9 +3,9 @@ import { useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { CheckIcon, ListChecksIcon, type LucideIcon, RepeatIcon, TargetIcon, TimerIcon } from "lucide-react";
 import { useRef, useState } from "react";
+import { LoadingRows } from "@/components/loading-rows";
 import { PageEmpty } from "@/components/page";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { profileItemsAtom, useSocialActions } from "@/hooks/use-social";
 import { PRIVACY_ICON } from "@/lib/notes";
 import { PRIVACY_LABEL } from "@/lib/privacy";
@@ -58,14 +58,12 @@ export function ProfileFeed({ username, feed, self }: { username: string; feed: 
       );
     }
     return (
-      <div className="flex flex-col gap-3 rounded-xl border bg-card p-4" aria-hidden="true">
-        {[60, 45, 70].map((width) => (
-          <div key={width} className="flex items-center gap-3">
-            <Skeleton className="size-8 rounded-lg" />
-            <Skeleton className="h-4" style={{ width: `${width}%` }} />
-          </div>
-        ))}
-      </div>
+      <LoadingRows
+        rows={6}
+        lead="size-8 rounded-lg"
+        className="divide-y rounded-xl border bg-card px-4 shadow-(--card-shadow)"
+        rowClassName="py-3.5"
+      />
     );
   }
 

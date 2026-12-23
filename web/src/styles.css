@@ -22,6 +22,35 @@
   --scrollbar-track: transparent;
 }
 
+/* Placeholder rows run past the space they have and fade out, so a loading page looks full. */
+@utility loading-fade {
+  overflow: hidden;
+  mask-image: linear-gradient(#000 45%, transparent);
+}
+
+/* As tall as the screen has room for under a page's header, and above the phone's bottom bar.
+   Pages with more above their list add it with --loading-extra. */
+@utility loading-page {
+  max-height: calc(100dvh - 14.5rem - var(--loading-extra, 0rem));
+  @media (width < 48rem) {
+    max-height: calc(100dvh - 20rem - var(--loading-extra, 0rem));
+  }
+}
+
+/* The soft band of light that crosses a placeholder. Every band has the same width and speed, so
+   bars of different lengths light up together, as one sweep. */
+@utility skeleton-shimmer {
+  width: 24rem;
+  background: linear-gradient(
+    90deg in oklab,
+    transparent,
+    --alpha(var(--skeleton-shimmer) / 25%) 25%,
+    var(--skeleton-shimmer) 50%,
+    --alpha(var(--skeleton-shimmer) / 25%) 75%,
+    transparent
+  );
+}
+
 @utility tibo-ellipsis {
   &::after {
     content: "...";
@@ -53,6 +82,8 @@
   --secondary: oklch(0.93 0.03 185);
   --secondary-foreground: oklch(0.3 0.06 195);
   --muted: oklch(0.94 0.022 175);
+  --skeleton: oklch(0.6 0.08 190 / 18%);
+  --skeleton-shimmer: oklch(0.78 0.09 188 / 32%);
   --muted-foreground: oklch(0.48 0.035 200);
   --accent: oklch(0.93 0.03 185);
   --accent-foreground: oklch(0.26 0.04 200);
@@ -261,6 +292,22 @@
       opacity: 1;
     }
   }
+  /* Waits a moment before showing, so a quick load never flashes placeholders. */
+  --animate-skeleton: skeleton-in 400ms ease-out 150ms both;
+  @keyframes skeleton-in {
+    from {
+      opacity: 0;
+    }
+  }
+  --animate-skeleton-shimmer: skeleton-shimmer 2.2s linear 150ms infinite;
+  @keyframes skeleton-shimmer {
+    from {
+      transform: translateX(-24rem);
+    }
+    to {
+      transform: translateX(60rem);
+    }
+  }
   --animate-star-pop: star-pop 320ms cubic-bezier(0.3, 1.6, 0.5, 1);
   @keyframes star-pop {
     0% {
@@ -392,6 +439,7 @@
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
   --color-muted: var(--muted);
+  --color-skeleton: var(--skeleton);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
@@ -423,6 +471,8 @@
   --secondary: #1f1f1f;
   --secondary-foreground: #f5f5f5;
   --muted: #161616;
+  --skeleton: oklch(0.7 0.06 190 / 13%);
+  --skeleton-shimmer: oklch(0.8 0.09 188 / 16%);
   --muted-foreground: #a1a1a1;
   --accent: #1a1a1a;
   --accent-foreground: #f5f5f5;

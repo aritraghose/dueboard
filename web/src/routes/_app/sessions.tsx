@@ -7,6 +7,7 @@ import { TimerIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { SessionList } from "@/components/focus-session";
+import { LoadingRows } from "@/components/loading-rows";
 import { Page, PageEmpty, PageHeader } from "@/components/page";
 import {
   AlertDialog,
@@ -209,17 +210,14 @@ function LoadFailed({ onRetry }: { onRetry: () => void }) {
 
 function ListSkeleton() {
   return (
-    <div className="flex flex-col gap-6" aria-hidden="true">
-      {[3, 2].map((rows) => (
-        <div key={rows} className="flex flex-col gap-2">
-          <Skeleton className="h-5 w-40" />
-          <div className="flex flex-col gap-3 rounded-xl border p-3">
-            {Array.from({ length: rows }, (_, index) => (
-              <Skeleton key={index} className="h-5 w-full" />
-            ))}
-          </div>
-        </div>
-      ))}
+    <div className="flex flex-col gap-2" aria-hidden="true">
+      <Skeleton className="mx-1 h-5 w-40" />
+      <LoadingRows
+        fill="page"
+        end="h-4 w-16"
+        className="rounded-xl border bg-card p-1.5 shadow-(--card-shadow)"
+        rowClassName="px-2"
+      />
     </div>
   );
 }

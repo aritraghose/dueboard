@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { LoadingRows } from "@/components/loading-rows";
 import { PageEmpty } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -240,14 +241,13 @@ function DiarySkeleton() {
   return (
     <div className="flex flex-col gap-2" aria-hidden="true">
       <Skeleton className="mx-1 h-5 w-28" />
-      <div className="flex flex-col gap-3 rounded-xl border bg-card p-4">
-        {[55, 40, 65].map((width) => (
-          <div key={width} className="flex items-center gap-3">
-            <Skeleton className="h-4 w-14" />
-            <Skeleton className="h-4" style={{ width: `${width}%` }} />
-          </div>
-        ))}
-      </div>
+      <LoadingRows
+        fill="page"
+        rows={36}
+        lead="h-3.5 w-14 rounded-md"
+        meta={false}
+        className="rounded-xl border bg-card px-4 py-2 shadow-(--card-shadow)"
+      />
     </div>
   );
 }

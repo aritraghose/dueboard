@@ -307,7 +307,7 @@ function ProfileCard({ profile, signedIn }: { profile: Profile; signedIn: boolea
 
 function ProfileSkeleton() {
   return (
-    <div className="overflow-hidden rounded-xl border bg-card shadow-(--card-shadow)">
+    <div className="overflow-hidden rounded-xl border bg-card shadow-(--card-shadow)" data-loading aria-hidden="true">
       <Skeleton className="h-24 rounded-none sm:h-28" />
       <div className="flex flex-col gap-3 px-5 pb-5">
         <Skeleton className="-mt-11 size-22 rounded-full ring-4 ring-card" />

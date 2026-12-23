@@ -3,12 +3,12 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { BellIcon, CheckIcon, SearchIcon, UserCheckIcon, UserPlusIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ConnectionActions } from "@/components/connection-actions";
+import { LoadingRows } from "@/components/loading-rows";
 import { Page, PageEmpty, PageHeader } from "@/components/page";
 import { PeopleLoadFailed, PeopleSection, statusOf } from "@/components/people-lists";
 import { PersonAvatar } from "@/components/person-avatar";
 import { UnreadDot } from "@/components/tibo-panel";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { useMarkNotificationsSeen, useNotifications } from "@/hooks/use-notifications";
 import { notificationAction, notificationTime } from "@/lib/notifications";
 
@@ -165,17 +165,5 @@ function NotificationOutcome({ item }: { item: NotificationItem }) {
 }
 
 function NotificationsLoading() {
-  return (
-    <div className="flex flex-col divide-y" aria-hidden="true">
-      {[0, 1, 2].map((row) => (
-        <div key={row} className="flex items-center gap-3 py-3">
-          <Skeleton className="size-8 rounded-full" />
-          <div className="flex flex-col gap-1.5">
-            <Skeleton className="h-4 w-48" />
-            <Skeleton className="h-3 w-24" />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  return <LoadingRows fill="page" lead="size-8" className="divide-y" rowClassName="py-3" />;
 }

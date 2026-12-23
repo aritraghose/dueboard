@@ -14,13 +14,13 @@ import {
 } from "lucide-react";
 import { LayoutGroup } from "motion/react";
 import { lazy, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { LoadingRows } from "@/components/loading-rows";
 import { CreateButton, Page, PageEmpty, PageHeader } from "@/components/page";
 import { TagChip } from "@/components/tag-chip";
 import { TagFilter } from "@/components/tag-filter";
 import { TaskList } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ViewControls } from "@/components/view-controls";
@@ -386,16 +386,7 @@ function ResultList({
     );
   }
   if (!tasks) {
-    return (
-      <div className="flex flex-col gap-4 px-2 py-2" aria-hidden="true">
-        {[64, 40, 72, 52].map((width) => (
-          <div key={width} className="flex items-center gap-3">
-            <Skeleton className="size-4.5 rounded-full" />
-            <Skeleton className="h-4" style={{ width: `${width}%` }} />
-          </div>
-        ))}
-      </div>
-    );
+    return <LoadingRows fill="page" lead="size-4.5" className="px-2" />;
   }
   if (tasks.length === 0) return <EmptyResults view={view} filtered={filtered} onClearFilters={onClearFilters} />;
 

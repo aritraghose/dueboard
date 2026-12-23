@@ -338,12 +338,26 @@ function PathStep({ event, timeZone }: { event: PathEvent; timeZone: string }) {
   );
 }
 
+const FEED_LINES = [70, 50, 62, 44, 76, 56];
+
 function FeedSkeleton({ bottom }: { bottom: boolean }) {
   return (
-    <div className={cn("flex flex-1 flex-col gap-3 py-2", bottom && "justify-end")} aria-hidden="true">
-      {[70, 50, 62].map((width) => (
-        <Skeleton key={width} className="h-3.5" style={{ width: `${width}%` }} />
-      ))}
+    // The newest row sits at full strength and older ones fade away from it.
+    <div
+      className={cn(
+        "relative min-h-0 flex-1 overflow-hidden",
+        bottom ? "mask-[linear-gradient(transparent,#000_70%)]" : "mask-[linear-gradient(#000_30%,transparent)]",
+      )}
+      aria-hidden="true"
+    >
+      <div className={cn("absolute inset-x-0 flex flex-col gap-4 py-2", bottom ? "bottom-0" : "top-0")}>
+        {Array.from({ length: 36 }, (_, row) => (
+          <div key={row} className="flex items-center justify-between gap-3">
+            <Skeleton className="h-3.5" style={{ width: `${FEED_LINES[row % FEED_LINES.length]}%` }} />
+            <Skeleton className="h-3 w-10 shrink-0" />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

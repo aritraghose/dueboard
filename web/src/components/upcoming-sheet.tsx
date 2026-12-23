@@ -4,6 +4,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ArrowUpRightIcon, RepeatIcon, TargetIcon } from "lucide-react";
 import { LayoutGroup } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { LoadingRows } from "@/components/loading-rows";
 import { TaskList } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -276,16 +277,11 @@ function GoalRow({ goal, color, onOpen }: { goal: Goal; color: string; onOpen: (
 
 function UpcomingSkeleton() {
   return (
-    <div className="flex flex-col gap-6 px-5 py-4" aria-hidden="true">
-      {[[65, 40], [55], [70, 50, 35]].map((rows, group) => (
-        <div key={group} className="flex flex-col gap-3">
+    <div className="flex max-h-[calc(100dvh-9rem)] flex-col gap-6 px-5 py-4 loading-fade" aria-hidden="true">
+      {[2, 1, 3, 2, 4, 3].map((rows, group) => (
+        <div key={group} className="flex shrink-0 flex-col gap-1">
           <Skeleton className="h-4 w-28" />
-          {rows.map((width) => (
-            <div key={width} className="flex items-center gap-3 px-2">
-              <Skeleton className="size-4.5 rounded-full" />
-              <Skeleton className="h-4" style={{ width: `${width}%` }} />
-            </div>
-          ))}
+          <LoadingRows rows={rows} lead="size-4.5" className="px-2" />
         </div>
       ))}
     </div>

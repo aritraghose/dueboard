@@ -1169,14 +1169,14 @@ function AskQuestions() {
                 className="flex flex-col gap-3 rounded-xl border border-bubble-tibo-border/70 bg-bubble-tibo/60 p-4"
               >
                 <div className="flex items-center gap-2.5">
-                  <Skeleton className="size-8 rounded-full bg-tibo-soft" />
+                  <Skeleton className="size-8 rounded-full" />
                   <div className="flex flex-1 flex-col gap-1.5">
-                    <Skeleton className="h-3.5 w-32 bg-tibo-soft" />
-                    <Skeleton className="h-3 w-20 bg-tibo-soft" />
+                    <Skeleton className="h-3.5 w-32" />
+                    <Skeleton className="h-3 w-20" />
                   </div>
                 </div>
-                <Skeleton className="h-4 w-4/5 bg-tibo-soft" />
-                <Skeleton className="h-12 w-full rounded-lg bg-tibo-soft" />
+                <Skeleton className="h-4 w-4/5" />
+                <Skeleton className="h-12 w-full rounded-lg" />
               </li>
             ))}
           </ul>

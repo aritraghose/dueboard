@@ -137,7 +137,7 @@ function TiboProfile({ trailing }: { trailing?: React.ReactNode }) {
 }
 
 function Bone({ className }: { className?: string }) {
-  return <Skeleton className={cn("bg-tibo-soft", className)} />;
+  return <Skeleton className={className} />;
 }
 
 function LoadFailed({ what, retry }: { what: string; retry: () => void }) {

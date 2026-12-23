@@ -2,10 +2,9 @@ import { type Person, SocialStatus } from "@dueboard/api/rpc";
 import { UsersRoundIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { ConnectionActions } from "@/components/connection-actions";
+import { LoadingRows } from "@/components/loading-rows";
 import { PersonRow } from "@/components/people-search";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
 
 export function PeopleSection({
   title,
@@ -49,18 +48,13 @@ export function PeopleSection({
 
 export function PeopleSkeleton({ rows = 3 }: { rows?: number }) {
   return (
-    <ul aria-hidden="true" className="divide-y">
-      {Array.from({ length: rows }, (_, row) => (
-        <li key={row} className="flex items-center gap-3 py-3">
-          <Skeleton className="size-10 rounded-full bg-tibo-soft max-md:size-9" />
-          <div className="flex flex-1 flex-col gap-1.5">
-            <Skeleton className={cn("h-3.5 bg-tibo-soft", row % 2 === 0 ? "w-36" : "w-28")} />
-            <Skeleton className="h-3 w-20 bg-tibo-soft" />
-          </div>
-          <Skeleton className="h-8 w-20 rounded-lg bg-tibo-soft max-md:h-7 max-md:w-16" />
-        </li>
-      ))}
-    </ul>
+    <LoadingRows
+      rows={rows}
+      lead="size-10 max-md:size-9"
+      end="h-8 w-20 rounded-lg max-md:h-7 max-md:w-16"
+      className="divide-y"
+      rowClassName="py-3"
+    />
   );
 }
 
