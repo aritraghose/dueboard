@@ -134,11 +134,22 @@
   --tibo: oklch(0.85 0.06 185);
   --tibo-foreground: oklch(0.24 0.05 200);
   --tibo-soft: oklch(0.93 0.035 182);
-  /* Tibo's icon looks the same in both themes. */
-  --tibo-disc: #1c1c1c;
-  --tibo-ring-outer: #777777;
-  --tibo-ring-inner: #bbbbbb;
-  --tibo-glow: #ffffff;
+  /* Tibo's avatar looks the same in both themes. */
+  --tibo-disc: #4a5fae;
+  --tibo-outline: #27355e;
+  --tibo-skin: #f7c49a;
+  --tibo-eye: #1d2038;
+  --tibo-mouth: #8f3b34;
+  --tibo-blush: #f59a86;
+  --tibo-suit: #e3e9f5;
+  --tibo-suit-shade: #93a1bd;
+  --tibo-suit-trim: #ff8a34;
+  --tibo-light-red: #f0503f;
+  --tibo-light-green: #5fe08a;
+  --tibo-glass: #8fd0ff;
+  --tibo-hair: #7a4526;
+  --tibo-hair-shade: #5a2f18;
+  --tibo-glint: #ffffff;
 
   --chrome: oklch(0.96 0.03 170 / 70%);
 
@@ -200,26 +211,20 @@
   --text-headline--letter-spacing: -0.04em;
   --text-lede: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
   --text-lede--line-height: 1.5;
-  --animate-tibo-spin: tibo-spin 6s infinite;
-  --animate-tibo-spin-reverse: tibo-spin-reverse 6s infinite;
+  --animate-tibo-spin: tibo-spin 1.2s cubic-bezier(0.3, 0.7, 0.2, 1);
   @keyframes tibo-spin {
-    0% {
-      transform: rotate(0deg);
-      animation-timing-function: cubic-bezier(0.3, 0.7, 0.2, 1);
-    }
-    20%,
-    100% {
+    to {
       transform: rotate(360deg);
     }
   }
-  @keyframes tibo-spin-reverse {
-    0% {
-      transform: rotate(0deg);
-      animation-timing-function: cubic-bezier(0.3, 0.7, 0.2, 1);
-    }
-    20%,
+  --animate-tibo-float: tibo-float 3.2s ease-in-out infinite;
+  @keyframes tibo-float {
+    0%,
     100% {
-      transform: rotate(-360deg);
+      transform: translateY(0.3px);
+    }
+    50% {
+      transform: translateY(-0.5px);
     }
   }
   --animate-tibo-typing: tibo-typing 1.2s ease-in-out infinite;
@@ -303,7 +308,6 @@
   --color-tibo-foreground: var(--tibo-foreground);
   --color-tibo-soft: var(--tibo-soft);
   --color-tibo-disc: var(--tibo-disc);
-  --color-tibo-glow: var(--tibo-glow);
   --color-chrome: var(--chrome);
   --color-usage: var(--usage);
   --color-usage-track: var(--usage-track);

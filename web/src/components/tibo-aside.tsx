@@ -19,10 +19,6 @@ export function TiboAside({
       aria-label={label}
       className="relative mx-auto flex w-full max-w-md flex-col justify-end gap-5 overflow-hidden rounded-[1.75rem] border bg-card p-6 pt-20 shadow-(--card-shadow) sm:p-8 sm:pt-24 lg:mx-0 lg:min-h-[34rem] lg:max-w-none lg:gap-6 lg:rounded-[2rem] lg:p-10 lg:pt-10"
     >
-      <TiboMark
-        idle={false}
-        className="pointer-events-none absolute -top-24 -right-24 size-72 opacity-[0.07] lg:-top-40 lg:-right-40 lg:size-[30rem] dark:opacity-[0.22]"
-      />
       <div className="relative flex items-center gap-3">
         <span className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-sm">
           <TiboMark idle={typing} className="size-11" />
