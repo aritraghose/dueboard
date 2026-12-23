@@ -2,7 +2,7 @@ import { useId } from "react";
 import { cn } from "@/lib/utils";
 
 /* Tibo, the astronaut boy: a 16x16 pixel sprite, one path per color. */
-const SPRITE = [
+const SPRITE: readonly { color: string; d: string; idle?: string }[] = [
   {
     color: "var(--tibo-outline)",
     d: "M5 0h6v1h-6zM3 1h2v1h-2zM11 1h2v1h-2zM2 2h1v1h-1zM13 2h1v1h-1zM1 3h1v1h-1zM14 3h1v1h-1zM1 4h1v1h-1zM14 4h1v1h-1zM0 5h1v1h-1zM15 5h1v1h-1zM0 6h1v1h-1zM15 6h1v1h-1zM0 7h1v1h-1zM15 7h1v1h-1zM0 8h1v1h-1zM15 8h1v1h-1zM1 9h1v1h-1zM14 9h1v1h-1zM1 10h1v1h-1zM14 10h1v1h-1zM1 11h2v1h-2zM13 11h2v1h-2zM0 12h1v1h-1zM15 12h1v1h-1zM0 13h1v1h-1zM15 13h1v1h-1zM1 14h2v1h-2zM5 14h6v1h-6zM13 14h2v1h-2zM3 15h2v1h-2zM11 15h2v1h-2z",
@@ -13,7 +13,17 @@ const SPRITE = [
   },
   {
     color: "var(--tibo-eye)",
-    d: "M4 7h1v1h-1zM11 7h1v1h-1zM4 8h1v1h-1zM11 8h1v1h-1z",
+    d: "M4 8h1v1h-1zM11 8h1v1h-1z",
+  },
+  {
+    // Closed eyes: skin over the top half, seen while the top half below blinks out.
+    color: "var(--tibo-skin)",
+    d: "M4 7h1v1h-1zM11 7h1v1h-1z",
+  },
+  {
+    color: "var(--tibo-eye)",
+    d: "M4 7h1v1h-1zM11 7h1v1h-1z",
+    idle: "animate-tibo-blink",
   },
   {
     color: "var(--tibo-mouth)",
@@ -38,10 +48,12 @@ const SPRITE = [
   {
     color: "var(--tibo-light-red)",
     d: "M7 12h1v1h-1z",
+    idle: "animate-tibo-light",
   },
   {
     color: "var(--tibo-light-green)",
     d: "M8 12h1v1h-1z",
+    idle: "animate-tibo-light [animation-delay:-1.05s]",
   },
   {
     color: "var(--tibo-glass)",
@@ -59,9 +71,9 @@ const SPRITE = [
     color: "var(--tibo-glint)",
     d: "M4 4h1v1h-1z",
   },
-] as const;
+];
 
-/** `idle` keeps Tibo floating; each new `spin` value sends him through one somersault. */
+/** `idle` keeps Tibo bobbing and blinking; each new `spin` value sends him through one somersault. */
 export function TiboMark({ className, spin = 0, idle = true }: { className?: string; spin?: number; idle?: boolean }) {
   const clip = useId();
   return (
@@ -72,10 +84,10 @@ export function TiboMark({ className, spin = 0, idle = true }: { className?: str
       <circle cx="9" cy="9" r="9" className="fill-tibo-disc" />
       <g clipPath={`url(#${clip})`} shapeRendering="crispEdges">
         <g key={spin} className={cn("origin-center transform-view", spin > 0 && "animate-tibo-spin")}>
-          <g className={cn(idle && "animate-tibo-float")}>
+          <g className={cn(idle && "animate-tibo-bob")}>
             <g transform="translate(1 1)">
-              {SPRITE.map(({ color, d }) => (
-                <path key={color} d={d} style={{ fill: color }} />
+              {SPRITE.map((part, index) => (
+                <path key={index} d={part.d} style={{ fill: part.color }} className={idle ? part.idle : undefined} />
               ))}
             </g>
           </g>

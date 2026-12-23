@@ -135,7 +135,7 @@ function FeatureIcon({
   size?: "sm" | "md";
 }) {
   if (feature.tiboLogo) {
-    return <TiboMark idle={false} className={size === "sm" ? "size-4 shrink-0" : "size-5 shrink-0"} />;
+    return <TiboMark className={size === "sm" ? "size-4 shrink-0" : "size-5 shrink-0"} />;
   }
   const Icon = feature.icon!;
   return (
@@ -289,7 +289,7 @@ export function FeatureShowcase() {
                 )}
               >
                 {feature.tiboLogo ? (
-                  <TiboMark idle={false} className="size-4 shrink-0" />
+                  <TiboMark className="size-4 shrink-0" />
                 ) : (
                   <FeatureIcon feature={feature} active={false} onPrimary={isActive} size="sm" />
                 )}
@@ -902,7 +902,7 @@ function TiboActionsPanel() {
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3.5">
         <div className="flex flex-col items-center">
           <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-            <TiboMark spin={spin} idle={false} className="size-11" />
+            <TiboMark spin={spin} className="size-11" />
           </div>
           <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">
             <span className="text-[0.9375rem] leading-snug font-semibold">Tibo</span>
@@ -931,7 +931,7 @@ function TiboActionsPanel() {
 
         <Message align="start" className="items-end">
           <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-            <TiboMark idle={false} className="size-7" />
+            <TiboMark className="size-7" />
           </MessageAvatar>
           <MessageContent className="gap-2 pr-4">
             <Bubble align="start" variant="outline" className="max-w-[min(95%,30rem)]">
@@ -1047,7 +1047,7 @@ function RelaysPanel() {
       <div className="flex flex-col justify-between gap-4 rounded-2xl border bg-popover p-5 text-popover-foreground shadow-(--card-shadow)">
         <div className="flex items-center justify-between border-b pb-3">
           <span className="inline-flex items-center gap-2 text-sm font-semibold">
-            <TiboMark idle={false} className="size-6" />
+            <TiboMark className="size-6" />
             Your chat
           </span>
           <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-secondary-foreground">
@@ -1072,7 +1072,7 @@ function RelaysPanel() {
 
           <Message align="start" className="items-end">
             <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-              <TiboMark idle={false} className="size-7" />
+              <TiboMark className="size-7" />
             </MessageAvatar>
             <MessageContent className="gap-1.5">
               <Bubble align="start" variant="outline" className="max-w-full">
@@ -1093,7 +1093,7 @@ function RelaysPanel() {
       <div className="flex flex-col justify-between gap-4 rounded-2xl border bg-card p-5 text-card-foreground shadow-(--card-shadow)">
         <div className="flex items-center justify-between border-b pb-3">
           <span className="inline-flex items-center gap-2 text-sm font-semibold">
-            <TiboMark idle={false} className="size-6" />
+            <TiboMark className="size-6" />
             @hannah's chat
           </span>
           <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-xs text-muted-foreground">
@@ -1105,7 +1105,7 @@ function RelaysPanel() {
         <div className="flex flex-1 flex-col justify-center gap-3.5">
           <Message align="start" className="items-end">
             <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-              <TiboMark idle={false} className="size-7" />
+              <TiboMark className="size-7" />
             </MessageAvatar>
             <MessageContent>
               <Bubble align="start" variant="outline" className="max-w-full">
@@ -1131,7 +1131,7 @@ function RelaysPanel() {
 
           <Message align="start" className="items-end">
             <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-              <TiboMark idle={false} className="size-7" />
+              <TiboMark className="size-7" />
             </MessageAvatar>
             <MessageContent>
               <Bubble align="start" variant="outline" className="max-w-full">
@@ -1175,7 +1175,7 @@ function AskPagePanel() {
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3.5">
         <div className="flex flex-col items-center">
           <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-            <TiboMark spin={spin} idle={false} className="size-11" />
+            <TiboMark spin={spin} className="size-11" />
           </div>
           <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">
             <span className="text-[0.9375rem] leading-snug font-semibold">Tibo</span>
@@ -1205,7 +1205,7 @@ function AskPagePanel() {
 
         <Message align="start" className="items-end">
           <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-            <TiboMark idle={false} className="size-7" />
+            <TiboMark className="size-7" />
           </MessageAvatar>
           <MessageContent className="pr-4">
             <Bubble align="start" variant="outline" className="max-w-[min(95%,30rem)]">
@@ -1587,7 +1587,7 @@ function ProfileGraphPanel() {
             </span>
             <div className="flex items-center gap-2">
               <Button type="button" variant="outline" size="sm" className="pointer-events-none" tabIndex={-1}>
-                <TiboMark idle={false} className="size-4" />
+                <TiboMark className="size-4" />
                 Ask Tibo
               </Button>
               <Button type="button" variant="secondary" size="sm" className="pointer-events-none" tabIndex={-1}>

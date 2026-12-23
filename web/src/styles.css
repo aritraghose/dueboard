@@ -221,14 +221,31 @@
       transform: rotate(360deg);
     }
   }
-  --animate-tibo-float: tibo-float 3.2s ease-in-out infinite;
-  @keyframes tibo-float {
-    0%,
-    100% {
-      transform: translateY(0.3px);
-    }
+  /* Tibo's idle, in whole sprite pixels: a two-frame bob, a blink, and his suit lights. */
+  --animate-tibo-bob: tibo-bob 1.4s step-end infinite;
+  @keyframes tibo-bob {
     50% {
-      transform: translateY(-0.5px);
+      transform: translateY(1px);
+    }
+  }
+  --animate-tibo-blink: tibo-blink 4.2s step-end infinite;
+  @keyframes tibo-blink {
+    0%,
+    54%,
+    60%,
+    96% {
+      opacity: 1;
+    }
+    50%,
+    56%,
+    92% {
+      opacity: 0;
+    }
+  }
+  --animate-tibo-light: tibo-light 2.1s step-end infinite;
+  @keyframes tibo-light {
+    50% {
+      opacity: 0.35;
     }
   }
   --animate-tibo-typing: tibo-typing 1.2s ease-in-out infinite;

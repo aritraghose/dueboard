@@ -559,7 +559,7 @@ export function HeroWorkbench() {
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3.5">
         <div className="flex flex-col items-center">
           <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-            <TiboMark spin={spin} idle={false} className="size-10" />
+            <TiboMark spin={spin} className="size-10" />
           </div>
           <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">
             <span className="text-[0.9375rem] leading-snug font-semibold">Tibo</span>
@@ -591,7 +591,7 @@ export function HeroWorkbench() {
             <Message key={bubble.id} align={tibo ? "start" : "end"} className="items-end">
               {tibo && (
                 <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-                  {!nextSame ? <TiboMark idle={false} className="size-7" /> : <span className="size-7" />}
+                  {!nextSame ? <TiboMark className="size-7" /> : <span className="size-7" />}
                 </MessageAvatar>
               )}
               <MessageContent className={cn("gap-1.5", tibo ? "pr-3" : "pl-8")}>
@@ -854,7 +854,7 @@ export function HeroWorkbench() {
                 aria-hidden="true"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full bg-tibo pr-3 pl-1.5 text-sm font-medium text-tibo-foreground shadow-sm"
               >
-                <TiboMark spin={spin} idle={false} className="size-6" />
+                <TiboMark spin={spin} className="size-6" />
                 Tibo
               </span>
             </div>

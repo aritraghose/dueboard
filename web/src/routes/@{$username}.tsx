@@ -258,7 +258,7 @@ function ProfileCard({ profile, signedIn }: { profile: Profile; signedIn: boolea
             {profile.askEnabled && (
               <Button asChild variant="outline">
                 <Link to="/@{$username}/ask" params={{ username: person.username }}>
-                  <TiboMark idle={false} className="size-4" />
+                  <TiboMark className="size-4" />
                   Ask Tibo
                 </Link>
               </Button>

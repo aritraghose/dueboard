@@ -501,7 +501,7 @@ function GroupView({
     <Message align={tibo ? "start" : "end"} className="items-end">
       {tibo && (
         <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-          <TiboMark idle={false} className="size-7" />
+          <TiboMark className="size-7" />
         </MessageAvatar>
       )}
       <MessageContent className={cn("gap-0.5", tibo ? "pr-8" : "pl-10")}>

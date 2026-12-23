@@ -63,7 +63,7 @@ function Landing() {
           <section aria-labelledby="closing-heading" className="py-16 text-center sm:py-24">
             <div className="mx-auto flex max-w-lg flex-col items-center gap-5">
               <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1.5 shadow-md">
-                <TiboMark idle={false} className="size-11" />
+                <TiboMark className="size-11" />
               </div>
               <h2 id="closing-heading" className="text-section font-[650] text-balance">
                 Plan today with someone in your corner.

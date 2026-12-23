@@ -246,7 +246,7 @@ function Answer({ text }: { text: string }) {
   return (
     <Message align="start" className="items-end">
       <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-        <TiboMark idle={false} className="size-7" />
+        <TiboMark className="size-7" />
       </MessageAvatar>
       <MessageContent className="pr-8">
         <Bubble align="start" variant="outline" className="max-w-[min(85%,32rem)]">
