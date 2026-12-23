@@ -51,6 +51,8 @@ const makeAuth = Effect.gen(function* () {
     account: {
       encryptOAuthTokens: true,
     },
+    // Without this, failed callbacks land on Better Auth's own page, which shows the raw error code.
+    onAPIError: { errorURL: "/auth" },
     advanced: {
       useSecureCookies: true,
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
