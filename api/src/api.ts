@@ -161,7 +161,10 @@ export default class ApiWorker extends Cloudflare.Workers.RpcWorker<ApiWorker>()
 
     type Requirements = RuntimeContext | Scope.Scope;
     const serve: Effect.Effect<HttpEffect<Requirements>, never, Requirements> = Effect.gen(function* () {
-      const rpc = yield* RpcServer.toHttpEffect(ApiRpcs);
+      const rpc = yield* RpcServer.toHttpEffect(ApiRpcs, {
+        // A fatal defect makes the client drop every request in flight, not just the one that failed.
+        disableFatalDefects: true,
+      });
       return Effect.gen(function* () {
         const request = yield* HttpServerRequest;
         const path = new URL(request.url, "http://localhost").pathname;
