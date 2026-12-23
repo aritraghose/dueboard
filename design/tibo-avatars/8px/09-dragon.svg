@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 8 8" shape-rendering="crispEdges" role="img" aria-label="Tibo the dragon">
+  <path fill="#ea4545" d="M3 1h4v1h-4zM3 2h2v1h-2zM6 2h2v1h-2zM3 3h5v1h-5zM3 4h1v1h-1zM0 5h1v1h-1zM2 5h2v1h-2zM6 5h1v1h-1zM0 6h4v1h-4z"/>
+  <path fill="#ac2743" d="M2 7h1v1h-1zM5 7h1v1h-1z"/>
+  <path fill="#ffd66b" d="M4 0h1v1h-1zM6 0h1v1h-1zM4 4h2v1h-2zM4 5h2v1h-2zM4 6h2v1h-2z"/>
+  <path fill="#3a0d1e" d="M5 2h1v1h-1z"/>
+  <path fill="#ff9a3d" d="M1 2h1v1h-1zM0 3h3v1h-3zM1 4h2v1h-2z"/>
+</svg>

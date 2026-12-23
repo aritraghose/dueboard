@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 16 16" shape-rendering="crispEdges" role="img" aria-label="Tibo the king">
+  <path fill="#4a1a1f" d="M2 0h1v1h-1zM6 0h4v1h-4zM13 0h1v1h-1zM1 1h1v1h-1zM3 1h1v1h-1zM5 1h1v1h-1zM10 1h1v1h-1zM12 1h1v1h-1zM14 1h1v1h-1zM1 2h1v1h-1zM4 2h1v1h-1zM11 2h1v1h-1zM14 2h1v1h-1zM1 3h1v1h-1zM14 3h1v1h-1zM1 4h1v1h-1zM14 4h1v1h-1zM1 5h1v1h-1zM14 5h1v1h-1zM1 6h1v1h-1zM14 6h1v1h-1zM1 7h1v1h-1zM14 7h1v1h-1zM1 8h1v1h-1zM14 8h1v1h-1zM1 9h1v1h-1zM14 9h1v1h-1zM1 10h1v1h-1zM14 10h1v1h-1zM1 11h1v1h-1zM14 11h1v1h-1zM1 12h2v1h-2zM13 12h2v1h-2zM0 13h1v1h-1zM15 13h1v1h-1zM0 14h1v1h-1zM15 14h1v1h-1zM1 15h14v1h-14z"/>
+  <path fill="#ffcb30" d="M2 1h1v1h-1zM6 1h4v1h-4zM13 1h1v1h-1zM2 2h2v1h-2zM5 2h6v1h-6zM12 2h2v1h-2zM2 3h2v1h-2zM5 3h2v1h-2zM9 3h2v1h-2zM12 3h2v1h-2zM7 14h2v1h-2z"/>
+  <path fill="#d9921e" d="M2 4h12v1h-12z"/>
+  <path fill="#e23f56" d="M7 3h2v1h-2zM1 13h1v1h-1zM14 13h1v1h-1zM1 14h5v1h-5zM10 14h5v1h-5z"/>
+  <path fill="#a62542" d="M6 14h1v1h-1zM9 14h1v1h-1z"/>
+  <path fill="#b9764a" d="M2 5h12v1h-12zM5 6h6v1h-6zM2 7h2v1h-2zM6 7h4v1h-4zM12 7h2v1h-2zM2 8h2v1h-2zM6 8h4v1h-4zM12 8h2v1h-2zM2 9h5v1h-5zM9 9h5v1h-5zM3 10h7v1h-7zM11 10h2v1h-2zM4 11h3v1h-3zM10 11h2v1h-2z"/>
+  <path fill="#96592f" d="M7 9h2v1h-2z"/>
+  <path fill="#2c1512" d="M2 6h3v1h-3zM11 6h3v1h-3zM4 7h2v1h-2zM10 7h2v1h-2zM5 8h1v1h-1zM10 8h1v1h-1zM2 10h1v1h-1zM10 10h1v1h-1zM13 10h1v1h-1zM2 11h2v1h-2zM7 11h3v1h-3zM12 11h2v1h-2zM3 12h10v1h-10zM4 13h1v1h-1zM11 13h1v1h-1z"/>
+  <path fill="#fff1d6" d="M2 13h2v1h-2zM5 13h6v1h-6zM12 13h2v1h-2z"/>
+  <path fill="#ffffff" d="M4 8h1v1h-1zM11 8h1v1h-1z"/>
+  <path fill="#5fd3ff" d="M4 3h1v1h-1zM11 3h1v1h-1z"/>
+</svg>

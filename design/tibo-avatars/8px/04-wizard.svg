@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 8 8" shape-rendering="crispEdges" role="img" aria-label="Tibo the wizard">
+  <path fill="#8553e8" d="M4 0h2v1h-2zM3 1h2v1h-2zM2 2h3v1h-3zM1 3h2v1h-2zM4 3h2v1h-2zM0 4h6v1h-6z"/>
+  <path fill="#6335bd" d="M5 1h1v1h-1zM5 2h1v1h-1zM6 3h1v1h-1zM6 4h2v1h-2z"/>
+  <path fill="#ffd23f" d="M3 3h1v1h-1z"/>
+  <path fill="#f6b98d" d="M1 5h1v1h-1zM3 5h2v1h-2zM6 5h1v1h-1z"/>
+  <path fill="#2a1a45" d="M2 5h1v1h-1zM5 5h1v1h-1z"/>
+  <path fill="#eceaf8" d="M1 6h5v1h-5zM2 7h3v1h-3z"/>
+  <path fill="#b9b4d6" d="M6 6h1v1h-1zM5 7h1v1h-1z"/>
+</svg>

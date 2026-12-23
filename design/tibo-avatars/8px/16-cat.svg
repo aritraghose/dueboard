@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 8 8" shape-rendering="crispEdges" role="img" aria-label="Tibo the cat">
+  <path fill="#6d6484" d="M1 0h1v1h-1zM6 0h1v1h-1zM1 1h2v1h-2zM5 1h2v1h-2zM1 2h6v1h-6zM1 3h1v1h-1zM3 3h2v1h-2zM6 3h1v1h-1zM1 4h2v1h-2zM5 4h2v1h-2zM7 5h1v1h-1zM2 6h4v1h-4zM7 6h1v1h-1zM2 7h6v1h-6z"/>
+  <path fill="#ffe04a" d="M2 3h1v1h-1zM5 3h1v1h-1z"/>
+  <path fill="#ff94ad" d="M3 4h2v1h-2z"/>
+  <path fill="#e5484d" d="M2 5h4v1h-4z"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 8 8" shape-rendering="crispEdges" role="img" aria-label="Tibo the slime">
+  <path fill="#c8fff2" d="M2 2h1v1h-1zM1 3h1v1h-1z"/>
+  <path fill="#38d6bd" d="M3 1h2v1h-2zM3 2h3v1h-3zM2 3h5v1h-5zM3 4h2v1h-2zM0 5h2v1h-2zM3 5h2v1h-2zM6 5h2v1h-2zM0 6h4v1h-4zM6 6h2v1h-2z"/>
+  <path fill="#1b9a8c" d="M1 7h6v1h-6z"/>
+  <path fill="#0d3b40" d="M1 4h2v1h-2zM5 4h2v1h-2zM2 5h1v1h-1zM5 5h1v1h-1zM4 6h2v1h-2z"/>
+</svg>

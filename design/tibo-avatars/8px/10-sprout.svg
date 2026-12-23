@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 8 8" shape-rendering="crispEdges" role="img" aria-label="Tibo the sprout">
+  <path fill="#4fc14e" d="M3 0h2v1h-2zM0 1h2v1h-2zM3 1h2v1h-2zM6 1h2v1h-2zM3 2h2v1h-2z"/>
+  <path fill="#a5e65a" d="M1 0h2v1h-2zM5 0h2v1h-2z"/>
+  <path fill="#e9b872" d="M2 3h4v1h-4zM1 4h5v1h-5zM1 5h1v1h-1zM3 5h2v1h-2zM1 6h1v1h-1zM3 6h2v1h-2zM2 7h1v1h-1z"/>
+  <path fill="#bb8145" d="M6 4h1v1h-1zM6 5h1v1h-1zM6 6h1v1h-1zM3 7h3v1h-3z"/>
+  <path fill="#40260f" d="M2 5h1v1h-1zM5 5h1v1h-1z"/>
+  <path fill="#f58a6b" d="M2 6h1v1h-1zM5 6h1v1h-1z"/>
+</svg>
