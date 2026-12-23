@@ -53,8 +53,17 @@ export function PageEmpty({
   );
 }
 
-export function Page({ children }: { children: ReactNode }) {
-  return <main className="flex w-full flex-1 flex-col gap-6 px-3 pt-3 md:px-6 md:pt-4">{children}</main>;
+export function Page({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
+  return (
+    <main
+      className={cn(
+        "mx-auto flex w-full flex-1 flex-col gap-6 px-3 pt-3 md:px-6 md:pt-4",
+        wide ? "max-w-page-wide" : "max-w-page",
+      )}
+    >
+      {children}
+    </main>
+  );
 }
 
 export function CreateButton({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) {

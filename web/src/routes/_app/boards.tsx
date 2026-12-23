@@ -32,7 +32,7 @@ function Boards() {
   ];
 
   return (
-    <Page>
+    <Page wide>
       <PageHeader title="Boards" />
       <ul className="mx-auto grid w-full max-w-[27rem] grid-cols-2 gap-2.5 md:max-w-[67rem] md:grid-cols-5 md:gap-3">
         {cards.map(({ key, link, label, description, icon: Icon }) => (
