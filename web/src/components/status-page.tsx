@@ -7,12 +7,10 @@ import { cn } from "@/lib/utils";
 export function StatusPage({
   title,
   description,
-  detail,
   children,
 }: {
   title: string;
   description: string;
-  detail?: ReactNode;
   children: ReactNode;
 }) {
   const isRoot = useIsRootMatch();
@@ -28,7 +26,6 @@ export function StatusPage({
         <h1 className="text-title font-semibold text-balance">{title}</h1>
         <p className="text-pretty text-muted-foreground">{description}</p>
       </div>
-      {detail}
       <div className="flex flex-wrap items-center justify-center gap-2">{children}</div>
     </main>
   );
