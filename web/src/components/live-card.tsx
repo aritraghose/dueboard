@@ -1,22 +1,18 @@
 import { LIVE_SCOPE, type LiveEvent, type LiveScope, type PathEvent } from "@dueboard/api/rpc";
-import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { CompactNoteComposer } from "@/components/note-composer";
+import { CompactNoteComposer, TodayNotes } from "@/components/note-composer";
 import { Segmented } from "@/components/task-fields";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useBootstrap, useTimeZone } from "@/hooks/use-bootstrap";
-import { notesCountAtom } from "@/hooks/use-day";
 import { useLiveFeed, useLivePolling, usePath } from "@/hooks/use-live";
 import { useNow, useToday } from "@/hooks/use-now";
 import { formatDay, formatTime, type LocalDate, localDateOf, relativeDay } from "@/lib/dates";
 import { liveAction, liveRelativeTime, liveTitle, pathAction } from "@/lib/live";
-import { noteCount } from "@/lib/notes";
 import { cn } from "@/lib/utils";
 
 type LiveTab = LiveScope | "path";
@@ -386,18 +382,4 @@ function useLiveTab() {
     } catch {}
   };
   return [tab, update] as const;
-}
-
-function TodayNotes({ today }: { today: LocalDate }) {
-  const result = useAtomValue(notesCountAtom(today));
-  const count = AsyncResult.isSuccess(result) ? result.value : 0;
-  if (count === 0) return null;
-  return (
-    <Link
-      to="/notes"
-      className="rounded-sm px-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-    >
-      {noteCount(count)} today
-    </Link>
-  );
 }

@@ -16,6 +16,7 @@ const toSettings = (row: UserSettingsRow): Settings =>
     color: row.color,
     defaultPrivacy: row.defaultPrivacy,
     defaultShareToLive: row.defaultShareToLive,
+    simplifiedNow: row.simplifiedNow,
     relayPolicy: row.relayPolicy,
     tiboProactive: row.tiboProactive,
     tiboMorningPlan: row.tiboMorningPlan,

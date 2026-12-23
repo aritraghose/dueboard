@@ -10,6 +10,7 @@ export const DELETE_ACCOUNT_CONFIRM_MAX_LENGTH = 64;
 export const SettingsPatch = Schema.Struct({
   defaultPrivacy: Schema.optionalKey(Privacy),
   defaultShareToLive: Schema.optionalKey(Schema.Boolean),
+  simplifiedNow: Schema.optionalKey(Schema.Boolean),
   relayPolicy: Schema.optionalKey(RelayPolicy),
   tiboProactive: Schema.optionalKey(Schema.Boolean),
   tiboMorningPlan: Schema.optionalKey(Schema.Boolean),
@@ -40,6 +41,7 @@ export class Settings extends Schema.Class<Settings>("Settings")({
   color: UserColor,
   defaultPrivacy: Privacy,
   defaultShareToLive: Schema.Boolean,
+  simplifiedNow: Schema.Boolean,
   relayPolicy: RelayPolicy,
   tiboProactive: Schema.Boolean,
   tiboMorningPlan: Schema.Boolean,

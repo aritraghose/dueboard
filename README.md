@@ -20,6 +20,7 @@ Dueboard is open source and runs entirely on Cloudflare.
 ## Your day
 
 - **Now** is home. It shows one day at a time: that day's tasks, tasks with no date, the habits due, your active goals, your focus session and what your connections did recently. The arrows step through days, and **Upcoming** lists what's coming in the next weeks.
+- **Simplified View on Now** is a switch in Settings, off by default. It turns Now into one plain list of your day and leaves out the Live feed.
 - **Boards** opens each part of the app as its own page: Tasks, Habits, Goals, Notes, Live and Diary.
 - Everything follows your own time zone. Travel, and "today" moves with you. Weeks start on Sunday.
 

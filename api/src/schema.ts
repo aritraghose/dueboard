@@ -111,6 +111,7 @@ export const UserSettings = pgTable(
       ),
     defaultPrivacy: privacy("default_privacy").notNull().default("connections"),
     defaultShareToLive: boolean("default_share_to_live").notNull().default(true),
+    simplifiedNow: boolean("simplified_now").notNull().default(false),
     relayPolicy: relayPolicy("relay_policy").notNull().default("connections"),
     aiQuotaOverride: integer("ai_quota_override"),
     tiboProactive: boolean("tibo_proactive").notNull().default(true),

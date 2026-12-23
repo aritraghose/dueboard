@@ -1,0 +1,1 @@
+ALTER TABLE "user_settings" ADD COLUMN "simplified_now" boolean DEFAULT false NOT NULL;

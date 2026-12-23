@@ -28,7 +28,8 @@ export function AppShell({
       <SidebarProvider defaultOpen={sidebarOpen}>
         <AppSidebar user={user} />
         <div className="flex min-h-svh min-w-0 flex-1 flex-col">
-          <TopBar className="bg-chrome backdrop-blur-md md:bg-transparent md:backdrop-blur-none" />
+          {/* The simplified Now scrolls as a page, so the see-through bar scrolls away with it. */}
+          <TopBar className="bg-chrome backdrop-blur-md md:bg-transparent md:backdrop-blur-none md:has-[+div_[data-simple-now]]:static" />
           <div className="flex w-full flex-1 flex-col px-1.5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-1.5">
             {children}
           </div>

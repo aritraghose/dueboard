@@ -1,5 +1,8 @@
 import type { Note, Privacy } from "@dueboard/api/rpc";
+import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import * as Exit from "effect/Exit";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ArrowUpIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import { toast } from "sonner";
@@ -15,11 +18,12 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { type MenuUser, UserAvatar } from "@/components/user-menu";
 import { useBootstrap } from "@/hooks/use-bootstrap";
+import { notesCountAtom } from "@/hooks/use-day";
 import { useKeyShortcut } from "@/hooks/use-key-shortcut";
 import { useNoteActions } from "@/hooks/use-notes";
 import { failureMessage } from "@/hooks/use-tasks";
 import type { LocalDate } from "@/lib/dates";
-import { cleanNoteBody, NOTE_BODY_MAX_LENGTH, NOTE_WARN_AT } from "@/lib/notes";
+import { cleanNoteBody, NOTE_BODY_MAX_LENGTH, NOTE_WARN_AT, noteCount } from "@/lib/notes";
 import { PRIVACY_HINT } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 
@@ -95,7 +99,18 @@ function usePostNote(today: LocalDate | null) {
   };
 }
 
-export function CompactNoteComposer({ today, footer }: { today: LocalDate | null; footer?: ReactNode }) {
+/** With `quiet`, who can see the note stays out of sight until writing starts. */
+export function CompactNoteComposer({
+  today,
+  footer,
+  quiet = false,
+}: {
+  today: LocalDate | null;
+  footer?: ReactNode;
+  quiet?: boolean;
+}) {
+  const [writing, setWriting] = useState(false);
+  const details = !quiet || writing;
   const settings = useBootstrap()?.settings;
   const [text, setText] = useState("");
   const [posting, setPosting] = useState(false);
@@ -109,6 +124,7 @@ export function CompactNoteComposer({ today, footer }: { today: LocalDate | null
   return (
     <form
       className="flex flex-col gap-1.5"
+      onFocus={() => setWriting(true)}
       onSubmit={async (event) => {
         event.preventDefault();
         if (!body || posting) return;
@@ -116,8 +132,10 @@ export function CompactNoteComposer({ today, footer }: { today: LocalDate | null
         setText("");
         const note = await post(body, { privacy: shownPrivacy, shareToLive: shownShare });
         setPosting(false);
-        if (note) toast("Note posted.");
-        else setText((current) => current || body);
+        if (note) {
+          toast("Note posted.");
+          setWriting(false);
+        } else setText((current) => current || body);
       }}
     >
       <InputGroup className="rounded-full bg-background/60">
@@ -130,9 +148,11 @@ export function CompactNoteComposer({ today, footer }: { today: LocalDate | null
           enterKeyHint="send"
         />
         <InputGroupAddon align="inline-end">
-          <InputGroupText>
-            <NoteCountdown length={text.length} className="text-sm" />
-          </InputGroupText>
+          {details && (
+            <InputGroupText>
+              <NoteCountdown length={text.length} className="text-sm" />
+            </InputGroupText>
+          )}
           <InputGroupButton
             type="submit"
             variant="default"
@@ -145,11 +165,13 @@ export function CompactNoteComposer({ today, footer }: { today: LocalDate | null
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
-      <div className="flex items-center gap-0.5 px-1 max-md:pr-12">
-        <PrivacyPill value={shownPrivacy} onChange={setPrivacy} />
-        <LiveToggle value={shownShare} onChange={setShareToLive} />
-        <div className="ml-auto min-w-0 shrink-0">{footer}</div>
-      </div>
+      {details && (
+        <div className="flex items-center gap-0.5 px-1 max-md:pr-12">
+          <PrivacyPill value={shownPrivacy} onChange={setPrivacy} />
+          <LiveToggle value={shownShare} onChange={setShareToLive} />
+          <div className="ml-auto min-w-0 shrink-0">{footer}</div>
+        </div>
+      )}
     </form>
   );
 }
@@ -226,5 +248,19 @@ export function NoteComposer({
         </div>
       </div>
     </form>
+  );
+}
+
+export function TodayNotes({ today }: { today: LocalDate }) {
+  const result = useAtomValue(notesCountAtom(today));
+  const count = AsyncResult.isSuccess(result) ? result.value : 0;
+  if (count === 0) return null;
+  return (
+    <Link
+      to="/notes"
+      className="rounded-sm px-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      {noteCount(count)} today
+    </Link>
   );
 }

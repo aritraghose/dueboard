@@ -4,7 +4,6 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   CalendarRangeIcon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronUpIcon,
@@ -17,25 +16,33 @@ import {
   TargetIcon,
   TimerIcon,
 } from "lucide-react";
-import { LayoutGroup, motion } from "motion/react";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { LayoutGroup } from "motion/react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
 import { DayStepper, NowClock } from "@/components/day-navigator";
+import { Counted, EmptyState, SettledState, TaskRowsSkeleton } from "@/components/day-states";
 import { SessionIndicator, SessionList, SessionWidget } from "@/components/focus-session";
 import { CompletedGoals, DayGoalCards } from "@/components/goal-progress";
 import { DueHabits, SettledHabits } from "@/components/habit-section";
 import { LiveCard } from "@/components/live-card";
+import { SimpleDay } from "@/components/simple-day";
 import { TagChip } from "@/components/tag-chip";
 import { TagFilter } from "@/components/tag-filter";
 import { TaskList } from "@/components/task-list";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ViewControls } from "@/components/view-controls";
 import { useTimeZone } from "@/hooks/use-bootstrap";
-import { dayUnscheduledAtom, notesCountAtom, sessionsForDayAtom, tasksForDayAtom } from "@/hooks/use-day";
+import { notesCountAtom, sessionsForDayAtom } from "@/hooks/use-day";
+import { useDayTasks } from "@/hooks/use-day-tasks";
 import { useGoalDialog } from "@/hooks/use-goal-dialog";
 import { type DayGoals, useDayGoals, useGoalActions } from "@/hooks/use-goals";
 import { useHabitDialog } from "@/hooks/use-habit-dialog";
@@ -43,13 +50,15 @@ import { type DayHabits, useDayHabits, useHabitActions } from "@/hooks/use-habit
 import { useKeyShortcut } from "@/hooks/use-key-shortcut";
 import { useToday } from "@/hooks/use-now";
 import { useOpenSessionsTab, useSessionActions, useSessionsTabRequest, useTimerSession } from "@/hooks/use-sessions";
+import { useSimplifiedNow } from "@/hooks/use-simplified-now";
 import { useTaskDialog } from "@/hooks/use-task-dialog";
-import { useOptimisticStatus, useTagMap, useTags, useTaskActions, useWithoutRemoved } from "@/hooks/use-tasks";
+import { useTags, useTaskActions } from "@/hooks/use-tasks";
 import { setTopBarHidden, useTopBarHidden } from "@/hooks/use-top-bar-hidden";
 import { useViewOptions, type ViewOptions } from "@/hooks/use-view-options";
 import { formatDay, isLocalDate, type LocalDate } from "@/lib/dates";
 import { noteCount } from "@/lib/notes";
-import { formatMinutes, groupByTag, sortTasks } from "@/lib/tasks";
+import { readSimplifiedNow } from "@/lib/simplified-now";
+import { formatMinutes, groupByTag } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 
 const GoalDialog = lazy(() => import("@/components/goal-dialog").then((module) => ({ default: module.GoalDialog })));
@@ -67,6 +76,7 @@ export const Route = createFileRoute("/_app/now")({
   validateSearch: (search: Record<string, unknown>): NowSearch => ({
     date: typeof search.date === "string" && isLocalDate(search.date) ? search.date : undefined,
   }),
+  beforeLoad: () => ({ simplifiedNowHint: readSimplifiedNow() }),
   head: () => ({ meta: [{ title: "Now · Dueboard" }] }),
   staticData: { topBar: { start: StartSessionButton, center: TopBarClock, hideable: true, session: false } },
   component: Now,
@@ -105,6 +115,7 @@ function Now() {
   const timeZone = useTimeZone();
   const today = useToday(timeZone);
   const date = searchDate ?? today;
+  const simplified = useSimplifiedNow(Route.useRouteContext().simplifiedNowHint);
   const [liveCollapsed, setLiveCollapsed] = useLiveCollapsed();
   const [pane, setPane] = useState<"day" | "live">("day");
   const desktop = useIsDesktop();
@@ -114,8 +125,8 @@ function Now() {
   const goalDialog = useGoalDialog();
   const [view, setView] = useViewOptions("now");
   const newItem = () => {
-    if (view.show === "habits") habitDialog.openNew();
-    else if (view.show === "goals") goalDialog.openNew();
+    if (!simplified && view.show === "habits") habitDialog.openNew();
+    else if (!simplified && view.show === "goals") goalDialog.openNew();
     else if (date) dialog.openNew(date);
   };
   useKeyShortcut("n", newItem);
@@ -131,6 +142,142 @@ function Now() {
   );
 
   const onDay = !date || date === today ? "today" : `on ${formatDay(date, today ?? undefined)}`;
+
+  const topBarToggle = (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className="mt-1 justify-self-start text-muted-foreground"
+      aria-pressed={topBarHidden}
+      aria-label={topBarHidden ? "Show the top bar" : "Hide the top bar"}
+      title={topBarHidden ? "Show the top bar" : "Hide the top bar"}
+      onClick={() => setTopBarHidden(!topBarHidden)}
+    >
+      {topBarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
+    </Button>
+  );
+  const dialogs = (
+    <>
+      {today && upcomingOpen && (
+        <Suspense fallback={null}>
+          <UpcomingSheet
+            open={upcomingOpen}
+            onOpenChange={setUpcomingOpen}
+            today={today}
+            onOpenDay={changeDate}
+            onOpenTask={dialog.openTask}
+            onEditHabit={habitDialog.openHabit}
+            onEditGoal={goalDialog.openGoal}
+          />
+        </Suspense>
+      )}
+      {today && dialog.open && (
+        <Suspense fallback={null}>
+          <TaskDialog
+            target={dialog.target}
+            open={dialog.open}
+            version={dialog.version}
+            onOpenChange={dialog.setOpen}
+            today={today}
+          />
+        </Suspense>
+      )}
+      {today && goalDialog.open && (
+        <Suspense fallback={null}>
+          <GoalDialog
+            target={goalDialog.target}
+            open={goalDialog.open}
+            version={goalDialog.version}
+            onOpenChange={goalDialog.setOpen}
+            today={today}
+          />
+        </Suspense>
+      )}
+      {today && habitDialog.open && (
+        <Suspense fallback={null}>
+          <HabitDialog
+            target={habitDialog.target}
+            open={habitDialog.open}
+            version={habitDialog.version}
+            onOpenChange={habitDialog.setOpen}
+            today={today}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+
+  if (simplified) {
+    return (
+      <main
+        data-simple-now=""
+        className={cn(
+          "mx-auto flex w-full max-w-2xl flex-col gap-6 px-1 pb-4 sm:px-2",
+          topBarHidden
+            ? "min-h-[calc(100dvh-6rem-env(safe-area-inset-bottom))] pt-1.5 md:min-h-[calc(100dvh-0.375rem)]"
+            : "min-h-[calc(100dvh-9rem-env(safe-area-inset-bottom))] pt-2 md:min-h-[calc(100dvh-3.375rem)]",
+        )}
+      >
+        <header className="grid grid-cols-[1fr_auto_1fr] items-start">
+          {topBarToggle}
+          <DayStepper date={date} today={today} onChange={changeDate} />
+          <div className="mt-1 flex items-center justify-self-end">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground"
+              aria-keyshortcuts="U"
+              aria-label="Upcoming"
+              title="Upcoming (U)"
+              onClick={() => setUpcomingOpen(true)}
+            >
+              <CalendarRangeIcon />
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground"
+                  aria-label="Add a task, habit or goal"
+                  title="Add"
+                >
+                  <PlusIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={newItem}>
+                  <ListTodoIcon />
+                  New task
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => habitDialog.openNew()}>
+                  <RepeatIcon />
+                  New habit
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => goalDialog.openNew()}>
+                  <TargetIcon />
+                  New goal
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </header>
+        {date && today ? (
+          <SimpleDay
+            date={date}
+            today={today}
+            onDay={onDay}
+            onOpenTask={dialog.openTask}
+            onEditHabit={habitDialog.openHabit}
+            onEditGoal={goalDialog.openGoal}
+          />
+        ) : (
+          <TaskRowsSkeleton />
+        )}
+        {dialogs}
+      </main>
+    );
+  }
 
   return (
     <main
@@ -158,17 +305,7 @@ function Now() {
           <CardGlow />
           <Card className={cardClass}>
             <CardHeader className="grid grid-cols-[1fr_auto_1fr] items-start border-b">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="mt-1 justify-self-start text-muted-foreground"
-                aria-pressed={topBarHidden}
-                aria-label={topBarHidden ? "Show the top bar" : "Hide the top bar"}
-                title={topBarHidden ? "Show the top bar" : "Hide the top bar"}
-                onClick={() => setTopBarHidden(!topBarHidden)}
-              >
-                {topBarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
-              </Button>
+              {topBarToggle}
               <DayStepper date={date} today={today} onChange={changeDate} />
               <div className="mt-1 flex items-center gap-1 justify-self-end">
                 <Button
@@ -214,52 +351,7 @@ function Now() {
               )}
             </CardContent>
           </Card>
-          {today && upcomingOpen && (
-            <Suspense fallback={null}>
-              <UpcomingSheet
-                open={upcomingOpen}
-                onOpenChange={setUpcomingOpen}
-                today={today}
-                onOpenDay={changeDate}
-                onOpenTask={dialog.openTask}
-                onEditHabit={habitDialog.openHabit}
-                onEditGoal={goalDialog.openGoal}
-              />
-            </Suspense>
-          )}
-          {today && dialog.open && (
-            <Suspense fallback={null}>
-              <TaskDialog
-                target={dialog.target}
-                open={dialog.open}
-                version={dialog.version}
-                onOpenChange={dialog.setOpen}
-                today={today}
-              />
-            </Suspense>
-          )}
-          {today && goalDialog.open && (
-            <Suspense fallback={null}>
-              <GoalDialog
-                target={goalDialog.target}
-                open={goalDialog.open}
-                version={goalDialog.version}
-                onOpenChange={goalDialog.setOpen}
-                today={today}
-              />
-            </Suspense>
-          )}
-          {today && habitDialog.open && (
-            <Suspense fallback={null}>
-              <HabitDialog
-                target={habitDialog.target}
-                open={habitDialog.open}
-                version={habitDialog.version}
-                onOpenChange={habitDialog.setOpen}
-                today={today}
-              />
-            </Suspense>
-          )}
+          {dialogs}
         </TabsContent>
 
         <TabsContent
@@ -302,11 +394,22 @@ function DayBody({
   const habits = useDayHabits(date);
   const goals = useDayGoals(date);
   const tagList = useTags();
-  const dayResult = useAtomValue(tasksForDayAtom(date));
-  const unscheduledResult = useAtomValue(dayUnscheduledAtom(date));
   const notesResult = useAtomValue(notesCountAtom(date));
   const { reload } = useTaskActions();
-  const tags = useTagMap();
+  const {
+    tags,
+    tagFilter,
+    failed,
+    loaded: tasksLoaded,
+    dayLoaded,
+    unscheduledLoaded,
+    dayTasks,
+    open,
+    unscheduledOpen,
+    settledList,
+    statusOf,
+    change,
+  } = useDayTasks(date, view);
   const sessionsResult = useAtomValue(sessionsForDayAtom(date));
   const daySessions = AsyncResult.isSuccess(sessionsResult) ? sessionsResult.value.sessions : undefined;
   const tense = date < today ? "past" : date > today ? "future" : "today";
@@ -314,57 +417,23 @@ function DayBody({
   const { reload: reloadSessions } = useSessionActions();
   const [tabRequested, tabRequestHandled] = useSessionsTabRequest();
 
-  const day = AsyncResult.isSuccess(dayResult) ? dayResult.value : undefined;
-  const unscheduled = AsyncResult.isSuccess(unscheduledResult) ? unscheduledResult.value : undefined;
-
-  const all = useMemo(
-    () => [
-      ...(day?.open ?? []).map(({ task }) => task),
-      ...(day?.settled ?? []).map(({ task }) => task),
-      ...(unscheduled?.open ?? []),
-      ...(unscheduled?.settled ?? []),
-    ],
-    [day, unscheduled],
-  );
-  const { statusOf, change, overridden } = useOptimisticStatus(all);
-  const kept = new Set(useWithoutRemoved(all).map((task) => task.id));
-  const tagFilter = view.tags.filter((id) => tags.has(id));
   const filtering = tagFilter.length > 0;
   const systemTagPicked = (kind: "habit" | "goal") =>
     !filtering || tagFilter.some((id) => tags.get(id)?.systemKind === kind);
   const showHabits = systemTagPicked("habit");
   const showGoals = systemTagPicked("goal");
-  const shown = (task: Task) => kept.has(task.id) && (!filtering || tagFilter.includes(task.tagId));
   const dueHabits = showHabits ? habits.due.length : 0;
   const settledHabits = showHabits ? habits.settled.length : 0;
   const activeGoals = showGoals ? goals.active.length + goals.celebrating.size : 0;
   const completedGoals = showGoals ? goals.completed.length : 0;
 
-  const dayTasks = [...(day?.open ?? []), ...(day?.settled ?? [])].map(({ task }) => task).filter(shown);
-  const open = sortTasks(
-    dayTasks.filter((task) => statusOf(task) !== "settled"),
-    view.sort,
-    view.direction,
-  );
-  const unscheduledOpen = sortTasks(
-    [...(unscheduled?.open ?? []), ...(unscheduled?.settled ?? [])].filter(
-      (task) => shown(task) && statusOf(task) !== "settled",
-    ),
-    view.sort,
-    view.direction,
-  );
-  const settled = all.filter((task) => shown(task) && statusOf(task) === "settled");
-  const justSettled = settled.filter((task) => overridden.get(task.id) === "settled");
-  const settledList = [...justSettled, ...settled.filter((task) => !justSettled.includes(task))];
-
-  const failed = AsyncResult.isFailure(dayResult) || AsyncResult.isFailure(unscheduledResult);
   const rowProps = { tags, today, onStatusChange: change, onOpen: onOpenTask, statusOf };
 
   const habitsInline = view.show === "all" && dueHabits > 0;
   const goalsInline = view.show === "all" && activeGoals > 0;
   const inlineBelow = habitsInline || goalsInline;
   const settledCount =
-    day && unscheduled && habits.loaded && goals.loaded ? settledList.length + settledHabits + completedGoals : null;
+    tasksLoaded && habits.loaded && goals.loaded ? settledList.length + settledHabits + completedGoals : null;
   const sessionGoing = date === today && Boolean(activeSession);
   const everythingSettled =
     settledCount !== null &&
@@ -380,7 +449,7 @@ function DayBody({
         Try again
       </Button>
     </EmptyState>
-  ) : !day ? (
+  ) : !dayLoaded ? (
     <TaskRowsSkeleton />
   ) : open.length > 0 ? (
     view.group === "tag" ? (
@@ -561,9 +630,9 @@ function DayBody({
           },
           {
             value: "unscheduled",
-            label: <Counted label="Unscheduled" count={unscheduled ? unscheduledOpen.length : null} />,
+            label: <Counted label="Unscheduled" count={unscheduledLoaded ? unscheduledOpen.length : null} />,
             content:
-              !unscheduled && !failed ? (
+              !unscheduledLoaded && !failed ? (
                 <TaskRowsSkeleton />
               ) : unscheduledOpen.length > 0 ? (
                 <TaskList tasks={unscheduledOpen} label="Unscheduled" {...rowProps} />
@@ -720,49 +789,6 @@ function DayBodySkeleton() {
   );
 }
 
-function TaskRowsSkeleton() {
-  return (
-    <div className="flex flex-col gap-3 px-2 py-2" aria-hidden="true">
-      {[70, 45, 60].map((width) => (
-        <div key={width} className="flex items-center gap-3">
-          <Skeleton className="size-4.5 rounded-full" />
-          <Skeleton className="h-4" style={{ width: `${width}%` }} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function SettledState({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div
-      role="status"
-      className={cn(
-        "mx-2 flex flex-1 flex-col items-center justify-center gap-2.5 rounded-xl border border-success/25 bg-success/5 px-4 py-8 text-center text-sm font-medium text-success",
-        className,
-      )}
-    >
-      <span className="grid size-9 place-items-center rounded-full bg-success text-background">
-        <CheckIcon aria-hidden="true" className="size-5" strokeWidth={3} />
-      </span>
-      {children}
-    </div>
-  );
-}
-
-function EmptyState({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div
-      className={cn(
-        "mx-2 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground",
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
-}
-
 const paneClass = "relative flex min-h-0 flex-col data-[state=inactive]:hidden md:data-[state=inactive]:flex";
 const cardClass = "min-h-0 flex-1 rounded-2xl [--card-spacing:--spacing(4)] sm:[--card-spacing:--spacing(5)]";
 
@@ -777,33 +803,6 @@ function CardGlow() {
 
 function Placeholder({ children }: { children: ReactNode }) {
   return <p className="py-4 text-center text-sm text-muted-foreground">{children}</p>;
-}
-
-function Counted({ label, count }: { label: string; count: number | null }) {
-  const first = useRef<number | null>(null);
-  const changed = useRef(false);
-  if (first.current === null) first.current = count;
-  else if (count !== first.current) changed.current = true;
-  const bump = changed.current;
-  return (
-    <>
-      {label}
-      <motion.span
-        key={count ?? "loading"}
-        initial={bump ? { scale: 1.4 } : false}
-        animate={{ scale: 1 }}
-        transition={{ type: "spring", stiffness: 600, damping: 18 }}
-        className="inline-flex"
-      >
-        <Badge
-          variant="secondary"
-          className="h-4 min-w-4 px-1 text-[0.6875rem] tabular-nums sm:h-4.5 sm:min-w-4.5 sm:text-xs"
-        >
-          {count ?? 0}
-        </Badge>
-      </motion.span>
-    </>
-  );
 }
 
 type DayTab = {

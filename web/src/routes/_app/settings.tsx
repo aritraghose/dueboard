@@ -297,6 +297,7 @@ function General() {
   const { save, saving } = useSaveSetting();
   const [privacy, setPrivacy] = useState<Privacy | null>(null);
   const [share, setShare] = useState<boolean | null>(null);
+  const [simplifiedNow, setSimplifiedNow] = useState<boolean | null>(null);
   const shownPrivacy = privacy ?? settings?.defaultPrivacy;
   const shownShare = share ?? settings?.defaultShareToLive;
 
@@ -329,6 +330,17 @@ function General() {
             }}
           />
         </div>
+      </Row>
+      <Row inline title="Simplified View on Now" description="One plain list for your day, without the Live feed.">
+        <Switch
+          aria-label="Simplified View on Now"
+          checked={simplifiedNow ?? settings?.simplifiedNow ?? false}
+          disabled={!settings || saving}
+          onCheckedChange={(checked) => {
+            setSimplifiedNow(checked);
+            void save({ simplifiedNow: checked }, "the view on Now").then(() => setSimplifiedNow(null));
+          }}
+        />
       </Row>
       <Row inline title="Time zone" description="Follows your device.">
         <p className="font-medium">{timeZone.replaceAll("_", " ")}</p>

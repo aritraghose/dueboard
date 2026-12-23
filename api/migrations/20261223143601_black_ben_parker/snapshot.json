@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "52f150f1-a2b3-4247-acb5-181fb3c957bf",
+  "prevIds": [
+    "1110a470-05fd-4c1f-b13f-14856e672080"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "user_settings",
+        "simplified_now"
+      ],
+      "writes": [
+        "s|col|public.user_settings.simplified_now",
+        "n|col|public.user_settings.simplified_now",
+        "e|col|public.user_settings.simplified_now"
+      ],
+      "reads": [
+        "n|tbl|public.user_settings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "user_settings",
+        "name": "simplified_now",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
