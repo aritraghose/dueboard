@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
-import { getSettings } from "../account/settings.ts";
-import { addDays, LocalDate, todayIn } from "../core/dates.ts";
+import { findTimeZone } from "../account/settings.ts";
+import { addDays, FALLBACK_TIME_ZONE, LocalDate, todayIn } from "../core/dates.ts";
 import { decodeInput, InvalidInput } from "../core/model.ts";
 import { listGoalsDueBetween, listGoalsForDay } from "../goals/goals.ts";
 import { listHabitsForDay, listUpcomingHabits } from "../habits/habits.ts";
@@ -15,8 +15,9 @@ export const getDay = Effect.fn("getDay")(function* (userId: string, date: Local
     [
       listTasksForDay(userId, day),
       listUnscheduledTasks(userId, { settledOn: day }),
-      getSettings(userId).pipe(
-        Effect.flatMap(({ timeZone }) =>
+      findTimeZone(userId).pipe(
+        Effect.map((timeZone) => timeZone ?? FALLBACK_TIME_ZONE),
+        Effect.flatMap((timeZone) =>
           Effect.all([listHabitsForDay(userId, day, timeZone), listGoalsForDay(userId, day, timeZone)], {
             concurrency: "unbounded",
           }),
@@ -32,8 +33,8 @@ export const getDay = Effect.fn("getDay")(function* (userId: string, date: Local
 
 export const getUpcoming = Effect.fn("getUpcoming")(function* (userId: string, input: GetUpcomingInput) {
   const { from, days } = yield* decodeInput(GetUpcomingInput)(input);
-  const settings = yield* getSettings(userId);
-  if (from < todayIn(settings.timeZone)) {
+  const timeZone = yield* findTimeZone(userId);
+  if (timeZone !== null && from < todayIn(timeZone)) {
     return yield* new InvalidInput({ message: "Upcoming starts today or later." });
   }
   const until = addDays(from, days);

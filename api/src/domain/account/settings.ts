@@ -73,6 +73,17 @@ export const getSettings = Effect.fn("getSettings")(function* (userId: string) {
   return toSettings(row);
 });
 
+/** Null until Bootstrap has set the user up: a new user's first page queries the day while that is still running. */
+export const findTimeZone = Effect.fn("findTimeZone")(function* (userId: string) {
+  const db = yield* Database;
+  const [row] = yield* db
+    .select({ timeZone: UserSettings.timeZone })
+    .from(UserSettings)
+    .where(eq(UserSettings.userId, userId))
+    .pipe(orDieOnDbError);
+  return row?.timeZone ?? null;
+});
+
 export const updateSettings = Effect.fn("updateSettings")(function* (userId: string, patch: SettingsPatch) {
   const values = yield* decodeInput(SettingsPatch)(patch);
   if (values.tiboModelFamily !== undefined && !isFamilyAvailable(values.tiboModelFamily)) {
