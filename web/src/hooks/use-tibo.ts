@@ -31,3 +31,13 @@ export function useTiboUnread(): boolean {
   const serverUnread = useTiboUnreadNotification();
   return !open && (localUnread || serverUnread);
 }
+
+/** Whether Tibo is working on a reply right now. */
+export function useTiboReplying(): boolean {
+  const { store } = useTibo();
+  return useSyncExternalStore(
+    store.subscribe,
+    () => store.getState().typing,
+    () => false,
+  );
+}

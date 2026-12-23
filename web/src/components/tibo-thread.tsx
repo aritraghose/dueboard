@@ -155,10 +155,6 @@ function ThreadHeader({
   onTiboClick?: () => void;
   tiboExpanded?: boolean;
 }) {
-  const [spins, setSpins] = React.useState(0);
-  React.useEffect(() => {
-    if (thread.typing) setSpins((n) => n + 1);
-  }, [thread.typing]);
   const activity = thread.typing ? "typing…" : thread.loaded && !thread.connected ? "reconnecting…" : null;
   return (
     <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3">
@@ -166,20 +162,17 @@ function ThreadHeader({
         {onTiboClick ? (
           <button
             type="button"
-            onClick={() => {
-              setSpins((n) => n + 1);
-              onTiboClick();
-            }}
+            onClick={onTiboClick}
             aria-expanded={tiboExpanded}
             aria-label={tiboExpanded ? "Hide what Tibo is doing" : "Show what Tibo is doing"}
             title={tiboExpanded ? "Hide what Tibo is doing" : "Show what Tibo is doing"}
             className="pointer-events-auto rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg transition-transform outline-none hover:scale-105 focus-visible:ring-3 focus-visible:ring-ring/50 motion-reduce:transition-none"
           >
-            <TiboMark spin={spins} className="size-11" />
+            <TiboMark thinking={thread.typing} className="size-11" />
           </button>
         ) : (
           <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-            <TiboMark spin={spins} className="size-11" />
+            <TiboMark thinking={thread.typing} className="size-11" />
           </div>
         )}
         <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">

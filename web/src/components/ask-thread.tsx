@@ -138,15 +138,11 @@ const ERROR_LINE: Record<AskError, string> = {
 };
 
 function AskHeader({ person, typing, headerEnd }: { person: Person; typing: boolean; headerEnd?: React.ReactNode }) {
-  const [spins, setSpins] = React.useState(0);
-  React.useEffect(() => {
-    if (typing) setSpins((n) => n + 1);
-  }, [typing]);
   return (
     <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3">
       <div className="flex flex-col items-center">
         <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-          <TiboMark spin={spins} className="size-11" />
+          <TiboMark thinking={typing} className="size-11" />
         </div>
         <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">
           <h2 className="text-[0.9375rem] leading-snug font-semibold">Tibo</h2>

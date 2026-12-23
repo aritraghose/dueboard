@@ -7,7 +7,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSuppressTiboUnread } from "@/hooks/use-notifications";
-import { TiboContext, useTibo, useTiboUnread } from "@/hooks/use-tibo";
+import { TiboContext, useTibo, useTiboReplying, useTiboUnread } from "@/hooks/use-tibo";
 import { createTiboStore, type TiboStore } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
 
@@ -75,7 +75,7 @@ function UnreadDot({ className }: { className?: string }) {
 export function TiboButton() {
   const { open, setOpen } = useTibo();
   const unread = useTiboUnread();
-  const [spins, setSpins] = useState(0);
+  const replying = useTiboReplying();
   return (
     <Button
       className="relative h-8 gap-1.5 rounded-full bg-tibo pr-3 pl-1.5 text-tibo-foreground shadow-sm hover:bg-tibo/85 max-sm:pr-1.5"
@@ -83,11 +83,10 @@ export function TiboButton() {
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={() => {
-        setSpins((n) => n + 1);
         setOpen(true);
       }}
     >
-      <TiboMark spin={spins} className="size-6" />
+      <TiboMark thinking={replying} className="size-6" />
       <span className="max-sm:sr-only">Tibo</span>
       {unread && <UnreadDot className="absolute -top-0.5 -right-0.5" />}
     </Button>

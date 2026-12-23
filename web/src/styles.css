@@ -182,6 +182,7 @@
   --tibo-hair: #7a4526;
   --tibo-hair-shade: #5a2f18;
   --tibo-glint: #ffffff;
+  --tibo-thought: #ffffff;
 
   --chrome: oklch(0.96 0.03 170 / 70%);
 
@@ -246,12 +247,6 @@
   --text-headline--letter-spacing: -0.04em;
   --text-lede: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
   --text-lede--line-height: 1.5;
-  --animate-tibo-spin: tibo-spin 1.2s cubic-bezier(0.3, 0.7, 0.2, 1);
-  @keyframes tibo-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
   /* Tibo's idle, in whole sprite pixels: a two-frame bob, a blink, and his suit lights. */
   --animate-tibo-bob: tibo-bob 1.4s step-end infinite;
   @keyframes tibo-bob {
@@ -277,6 +272,18 @@
   @keyframes tibo-light {
     50% {
       opacity: 0.35;
+    }
+  }
+  /* His thought bubble while he replies: it floats by one pixel, and its dots light up in turn. */
+  --animate-tibo-thought: tibo-bob 1.4s step-end -0.7s infinite;
+  --animate-tibo-thought-dot: tibo-thought-dot 1.2s step-end infinite;
+  @keyframes tibo-thought-dot {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.2;
     }
   }
   --animate-tibo-typing: tibo-typing 1.2s ease-in-out infinite;

@@ -2,7 +2,7 @@ import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { TiboMark } from "@/components/tibo-mark";
 import { UnreadDot } from "@/components/tibo-panel";
 import { useTopBarSlots } from "@/components/top-bar";
-import { useTibo, useTiboUnread } from "@/hooks/use-tibo";
+import { useTibo, useTiboReplying, useTiboUnread } from "@/hooks/use-tibo";
 import { cn } from "@/lib/utils";
 
 const POSITION_KEY = "dueboard-tibo-fab";
@@ -25,7 +25,7 @@ export function TiboFab({ className }: { className?: string }) {
   const unread = useTiboUnread();
   const slots = useTopBarSlots();
   const [position, setPosition] = useState<Position | null>(null);
-  const [spins, setSpins] = useState(0);
+  const replying = useTiboReplying();
   const button = useRef<HTMLButtonElement>(null);
   const drag = useRef<{ x: number; y: number; from: Position; moved: boolean } | null>(null);
   const justDragged = useRef(false);
@@ -92,7 +92,6 @@ export function TiboFab({ className }: { className?: string }) {
           justDragged.current = false;
           return;
         }
-        setSpins((n) => n + 1);
         setOpen(true);
       }}
       style={position ? { right: position.right, bottom: position.bottom } : undefined}
@@ -102,7 +101,11 @@ export function TiboFab({ className }: { className?: string }) {
         className,
       )}
     >
-      <TiboMark spin={spins} className="size-12" />
+      <TiboMark
+        thinking={replying}
+        thoughtSide={position && position.right > window.innerWidth / 2 ? "right" : "left"}
+        className="size-12"
+      />
       {unread && <UnreadDot className="absolute top-0.5 right-0.5" />}
     </button>
   );

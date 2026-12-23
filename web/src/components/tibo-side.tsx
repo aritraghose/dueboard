@@ -98,19 +98,19 @@ export function TiboSide({ className, trailing }: { className?: string; trailing
 }
 
 function TiboProfile({ trailing }: { trailing?: React.ReactNode }) {
-  const { connected } = useTiboThread();
+  const { connected, typing } = useTiboThread();
   const { current } = useCurrentActivity();
-  const [spins, setSpins] = React.useState(0);
-  React.useEffect(() => {
-    if (current) setSpins((n) => n + 1);
-  }, [current?.id]);
   const state = !connected ? "offline" : current ? "working" : "active";
   return (
     <div className="relative flex flex-col items-center px-4 pt-7 pb-5 text-center">
       {trailing && <div className="absolute top-3 right-3">{trailing}</div>}
       <div className="relative">
         <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1.5 shadow-md">
-          <TiboMark spin={spins} idle={state !== "offline"} className="size-14" />
+          <TiboMark
+            thinking={connected && (typing || current !== null)}
+            idle={state !== "offline"}
+            className="size-14"
+          />
         </div>
         <span className="absolute right-0.5 bottom-0.5 grid size-4.5 place-items-center rounded-full bg-bubble-tibo">
           {state === "working" && (

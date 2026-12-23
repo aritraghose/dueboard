@@ -73,26 +73,74 @@ const SPRITE: readonly { color: string; d: string; idle?: string }[] = [
   },
 ];
 
-/** `idle` keeps Tibo bobbing and blinking; each new `spin` value sends him through one somersault. */
-export function TiboMark({ className, spin = 0, idle = true }: { className?: string; spin?: number; idle?: boolean }) {
+/* His thought bubble, on the same pixel grid, just outside the disc. */
+const THOUGHT = {
+  cloud: "M20 -5h7v1h-7zM19 -4h9v1h-9zM19 -3h9v1h-9zM19 -2h9v1h-9zM20 -1h7v1h-7z",
+  cloudOutline:
+    "M20 -6h3v1h-3zM24 -6h3v1h-3zM19 -5h1v1h-1zM23 -5h1v1h-1zM27 -5h1v1h-1zM18 -4h1v1h-1zM28 -4h1v1h-1zM18 -3h1v1h-1zM28 -3h1v1h-1zM18 -2h1v1h-1zM28 -2h1v1h-1zM19 -1h1v1h-1zM23 -1h1v1h-1zM27 -1h1v1h-1zM20 0h3v1h-3zM24 0h3v1h-3z",
+  puffOutline: "M17 -1h1v3h-1zM16 0h3v1h-3zM15 2h1v1h-1z",
+  puff: "M17 0h1v1h-1z",
+};
+
+function Thought() {
+  const outline = { fill: "var(--tibo-outline)" };
+  const paper = { fill: "var(--tibo-thought)" };
+  return (
+    <g shapeRendering="crispEdges">
+      <path d={THOUGHT.puffOutline} style={outline} />
+      <path d={THOUGHT.puff} style={paper} />
+      <g className="animate-tibo-thought">
+        <path d={THOUGHT.cloud} style={paper} />
+        <path d={THOUGHT.cloudOutline} style={outline} />
+        {[21, 23, 25].map((x, dot) => (
+          <rect
+            key={x}
+            x={x}
+            y={-3}
+            width={1}
+            height={1}
+            style={{ ...outline, animationDelay: `${dot * 200}ms` }}
+            className="animate-tibo-thought-dot"
+          />
+        ))}
+      </g>
+    </g>
+  );
+}
+
+/** `idle` keeps Tibo bobbing and blinking. `thinking` puts a thought bubble beside his head while he works on a reply. */
+export function TiboMark({
+  className,
+  idle = true,
+  thinking = false,
+  thoughtSide = "right",
+}: {
+  className?: string;
+  idle?: boolean;
+  thinking?: boolean;
+  thoughtSide?: "left" | "right";
+}) {
   const clip = useId();
   return (
-    <svg viewBox="0 0 18 18" aria-hidden="true" className={cn("size-5 shrink-0", className)}>
+    <svg viewBox="0 0 18 18" aria-hidden="true" className={cn("size-5 shrink-0 overflow-visible", className)}>
       <clipPath id={clip}>
         <circle cx="9" cy="9" r="9" />
       </clipPath>
       <circle cx="9" cy="9" r="9" className="fill-tibo-disc" />
       <g clipPath={`url(#${clip})`} shapeRendering="crispEdges">
-        <g key={spin} className={cn("origin-center transform-view", spin > 0 && "animate-tibo-spin")}>
-          <g className={cn(idle && "animate-tibo-bob")}>
-            <g transform="translate(1 1)">
-              {SPRITE.map((part, index) => (
-                <path key={index} d={part.d} style={{ fill: part.color }} className={idle ? part.idle : undefined} />
-              ))}
-            </g>
+        <g className={cn(idle && "animate-tibo-bob")}>
+          <g transform="translate(1 1)">
+            {SPRITE.map((part, index) => (
+              <path key={index} d={part.d} style={{ fill: part.color }} className={idle ? part.idle : undefined} />
+            ))}
           </g>
         </g>
       </g>
+      {thinking && (
+        <g transform={thoughtSide === "left" ? "translate(18 0) scale(-1 1)" : undefined}>
+          <Thought />
+        </g>
+      )}
     </svg>
   );
 }
