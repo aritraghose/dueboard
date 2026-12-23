@@ -549,7 +549,7 @@ function DayBody({
       />
 
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <section aria-label="Tasks" className="-mx-2 flex min-h-0 flex-1 flex-col overflow-y-auto px-0.5 pb-14">
+        <section aria-label="Tasks" className="isolate -mx-2 flex min-h-0 flex-1 flex-col overflow-y-auto px-0.5 pb-14">
           {view.show === "habits" ? (
             showHabits ? (
               <HabitsView habits={habits} date={date} today={today} onDay={onDay} tense={tense} onEdit={onEditHabit} />
