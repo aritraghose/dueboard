@@ -4,6 +4,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as AtomRpc from "effect/reactivity/AtomRpc";
 import { RpcClient, RpcSerialization } from "effect/rpc";
+import { isDemo } from "./lib/demo.ts";
 
 const browserProtocol = RpcClient.layerProtocolHttp({ url: "/rpc" }).pipe(
   Layer.provide(FetchHttpClient.layer),
@@ -16,7 +17,14 @@ const browserProtocol = RpcClient.layerProtocolHttp({ url: "/rpc" }).pipe(
  */
 const serverProtocol: typeof browserProtocol = Layer.effect(RpcClient.Protocol, Effect.never);
 
+/** On `/demo`, every call is answered in the browser from sample data and nothing reaches the server. */
+const demoClient =
+  typeof window !== "undefined" && isDemo()
+    ? Effect.promise(() => import("./demo/client.ts")).pipe(Effect.flatMap((module) => module.makeDemoClient))
+    : undefined;
+
 export class ApiClient extends AtomRpc.Service<ApiClient>()("ApiClient", {
   group: ApiRpcs,
   protocol: typeof window === "undefined" ? serverProtocol : browserProtocol,
+  makeEffect: demoClient,
 }) {}

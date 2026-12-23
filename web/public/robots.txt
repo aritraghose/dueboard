@@ -3,3 +3,4 @@ Allow: /
 Disallow: /rpc
 Disallow: /api/
 Disallow: /agents/
+Disallow: /demo

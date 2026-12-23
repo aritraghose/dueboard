@@ -7,6 +7,7 @@ import { NotFound } from "../components/not-found.tsx";
 import { ThemeProvider, themeScript } from "../components/theme-provider.tsx";
 import { Toaster } from "../components/toaster.tsx";
 import { TooltipProvider } from "../components/ui/tooltip.tsx";
+import { useDemoRun } from "../lib/demo.ts";
 import { SITE_DESCRIPTION, seo } from "../lib/seo.ts";
 import appCss from "../styles.css?url";
 
@@ -43,7 +44,7 @@ function Document(props: Readonly<{ children: ReactNode }>) {
         <ScriptOnce>{themeScript}</ScriptOnce>
       </head>
       <body>
-        <RegistryProvider defaultIdleTTL={60_000}>
+        <RegistryProvider key={useDemoRun()} defaultIdleTTL={60_000}>
           <ThemeProvider>
             <MotionConfig reducedMotion="user">
               <TooltipProvider>

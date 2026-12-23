@@ -20,6 +20,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import { DEMO_BASE, isDemo } from "@/lib/demo";
 import { initials } from "@/lib/people";
 import { cn } from "@/lib/utils";
 import { authClient } from "../auth-client.ts";
@@ -55,7 +56,7 @@ export function UserMenuContent({
   const signOut = async () => {
     setSigningOut(true);
     await authClient.signOut();
-    window.location.assign("/");
+    window.location.assign(isDemo() ? DEMO_BASE : "/");
   };
 
   return (

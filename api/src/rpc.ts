@@ -106,20 +106,32 @@ import {
   UsernameRef,
 } from "./domain/model.ts";
 
+export { DIARY_KINDS, GRAPH_KINDS, graphRange, pickDiaryDays } from "./domain/activity/diary-rules.ts";
+export { FEED_KINDS } from "./domain/activity/profile-rules.ts";
 export { documentText } from "./domain/ask/ask-rules.ts";
 export { addDays, LocalDate, localDateOf, startOfWeek, todayIn } from "./domain/core/dates.ts";
-export { goalPercent, goalValue, isReached } from "./domain/goals/goal-rules.ts";
+export {
+  completionChange,
+  convertProgress,
+  dayProgressAction,
+  goalPercent,
+  goalValue,
+  isReached,
+  withValue,
+} from "./domain/goals/goal-rules.ts";
 export {
   dayStatus,
   describeSchedule,
   isScheduledOn,
+  occurrences,
   periodFor,
   progressFor,
   streak,
 } from "./domain/habits/habit-rules.ts";
 export * from "./domain/model.ts";
-export { computeEndsAt, elapsed, remaining } from "./domain/sessions/session-rules.ts";
+export { computeEndsAt, elapsed, remaining, transitionError } from "./domain/sessions/session-rules.ts";
 export { isValidUsername, type UsernameProblem, usernameProblem } from "./domain/social/username-rules.ts";
+export { dateRoleOn, isUnscheduled, mergePatch } from "./domain/tasks/tasks-rules.ts";
 
 export class CurrentUser extends Context.Service<CurrentUser, { readonly id: string; readonly username: string }>()(
   "api/CurrentUser",

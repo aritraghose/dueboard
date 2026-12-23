@@ -8,13 +8,16 @@ import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSuppressTiboUnread } from "@/hooks/use-notifications";
 import { TiboContext, useTibo, useTiboReplying, useTiboUnread } from "@/hooks/use-tibo";
+import { isDemo } from "@/lib/demo";
 import { createTiboStore, type TiboStore } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
 
 const AWAITING_REPLY_TIMEOUT_MS = 60_000;
 
 const TiboConnection = lazy(() =>
-  import("@/components/tibo-connection").then((module) => ({ default: module.TiboConnection })),
+  isDemo()
+    ? import("@/demo/tibo-connection").then((module) => ({ default: module.DemoTiboConnection }))
+    : import("@/components/tibo-connection").then((module) => ({ default: module.TiboConnection })),
 );
 
 const TiboThread = lazy(() => import("@/components/tibo-thread").then((module) => ({ default: module.TiboThread })));

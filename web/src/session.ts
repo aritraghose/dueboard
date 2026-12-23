@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { env } from "./env.ts";
+import { DEMO_USER, isDemo } from "./lib/demo.ts";
 
 export interface SessionUser {
   readonly id: string;
@@ -10,7 +11,7 @@ export interface SessionUser {
   readonly username: string | null;
 }
 
-export const getSessionUser = createServerFn({ method: "GET" }).handler(async (): Promise<SessionUser | null> => {
+const fetchSessionUser = createServerFn({ method: "GET" }).handler(async (): Promise<SessionUser | null> => {
   const request = getRequest();
   const response = await env.API.fetch(
     new Request(new URL("/api/auth/get-session", request.url), {
@@ -27,3 +28,6 @@ export const getSessionUser = createServerFn({ method: "GET" }).handler(async ()
   const { id, name, email, image, username } = session.user;
   return { id, name, email, image: image ?? null, username: username ?? null };
 });
+
+/** Who is signed in. The landing page's demo always answers with its sample person. */
+export const getSessionUser = async (): Promise<SessionUser | null> => (isDemo() ? DEMO_USER : fetchSessionUser());

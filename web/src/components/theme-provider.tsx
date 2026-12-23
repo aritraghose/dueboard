@@ -40,6 +40,15 @@ export function ThemeProvider({
     return () => media.removeEventListener("change", onChange);
   }, [theme]);
 
+  // Another tab, or the demo frame on the landing page, picked a theme.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === THEME_STORAGE_KEY) setThemeState((event.newValue as Theme | null) ?? defaultTheme);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [defaultTheme]);
+
   const setTheme = (next: Theme) => {
     localStorage.setItem(THEME_STORAGE_KEY, next);
     setThemeState(next);

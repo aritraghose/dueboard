@@ -1,8 +1,12 @@
-import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
 import { AppLogo } from "@/components/app-logo";
 import { ThemeSwitcher } from "@/components/theme-switcher";
+import { isDemo } from "@/lib/demo";
 
 export const Route = createFileRoute("/_auth")({
+  beforeLoad: () => {
+    if (isDemo()) throw redirect({ to: "/now" });
+  },
   component: AuthLayout,
 });
 

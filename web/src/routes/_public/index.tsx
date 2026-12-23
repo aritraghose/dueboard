@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppLogo } from "@/components/app-logo";
 import { GitHubMark } from "@/components/github-mark";
 import { FeatureShowcase } from "@/components/landing/feature-showcase";
-import { HeroWorkbench } from "@/components/landing/hero-workbench";
+import { HeroDemo } from "@/components/landing/hero-demo";
 import { TiboMark } from "@/components/tibo-mark";
 import { Button } from "@/components/ui/button";
 import { canonical, GITHUB_URL, SITE_DESCRIPTION, seo } from "@/lib/seo";
@@ -54,7 +54,7 @@ function Landing() {
             </div>
           </div>
 
-          <HeroWorkbench />
+          <HeroDemo />
         </section>
 
         <div className="mx-auto w-full max-w-7xl px-4 sm:px-6">

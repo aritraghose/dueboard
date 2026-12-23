@@ -1,17 +1,19 @@
-import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { AppLogo } from "@/components/app-logo";
 import { GitHubMark } from "@/components/github-mark";
 import { ThemeSwitcher } from "@/components/theme-switcher";
 import { Button } from "@/components/ui/button";
+import { isDemo } from "@/lib/demo";
 import { GITHUB_URL } from "@/lib/seo";
 import { cn } from "@/lib/utils";
 import { getSessionUser } from "../../session.ts";
 
 export const Route = createFileRoute("/_public")({
-  beforeLoad: async () => ({
-    user: await getSessionUser().catch(() => null),
-  }),
+  beforeLoad: async () => {
+    if (isDemo()) throw redirect({ to: "/now" });
+    return { user: await getSessionUser().catch(() => null) };
+  },
   component: PublicLayout,
 });
 

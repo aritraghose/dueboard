@@ -358,15 +358,6 @@
       opacity: 0;
     }
   }
-  --animate-story-progress: story-progress 6s linear both;
-  @keyframes story-progress {
-    from {
-      transform: scaleX(0);
-    }
-    to {
-      transform: scaleX(1);
-    }
-  }
   --animate-focus-breathe: focus-breathe 2.4s ease-in-out infinite;
   @keyframes focus-breathe {
     0%,
@@ -786,4 +777,40 @@
 }
 .contribution-cell[data-level="4"] {
   background: color-mix(in oklch, var(--tag-solid) 75%, var(--tag-ink));
+}
+
+/* The pointer that plays the landing page's demo. */
+.demo-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  transition: translate 0.55s cubic-bezier(0.4, 0, 0.1, 1);
+  & svg {
+    fill: var(--foreground);
+    stroke: var(--background);
+    stroke-width: 1.5;
+    transform-origin: 3px 2px;
+    transition: scale 0.1s ease-out;
+    filter: drop-shadow(0 1px 2px --alpha(var(--color-black) / 30%));
+  }
+  &[data-pressed="true"] svg {
+    scale: 0.8;
+  }
+  /* On a phone it is a fingertip. */
+  &[data-touch="true"] {
+    width: 2rem;
+    height: 2rem;
+    margin: -1rem 0 0 -1rem;
+    border-radius: 999px;
+    background: --alpha(var(--foreground) / 22%);
+    box-shadow: 0 0 0 2px --alpha(var(--background) / 70%);
+    & svg {
+      display: none;
+    }
+  }
+  &[data-touch="true"][data-pressed="true"] {
+    background: --alpha(var(--foreground) / 42%);
+  }
 }
