@@ -178,13 +178,20 @@ function ItemCard({ receipt, item }: { receipt: TiboReceipt; item: TiboItemRef }
 const shellClass =
   "relative flex w-full items-start gap-3 rounded-xl border border-sidebar-border bg-sidebar py-2 pr-3 pl-2.5 text-left text-sidebar-foreground";
 
+/** The line under a card's title: the item's own details, then what Tibo did in the bottom right corner. */
+function Details({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+      {children}
+    </span>
+  );
+}
+
 function Verb({ receipt, faded = false }: { receipt: TiboReceipt; faded?: boolean }) {
   if (!receipt.verb) return null;
   return (
-    <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
-      {receipt.verb === "Deleted" ? (
-        <Trash2Icon aria-hidden="true" className="size-3" />
-      ) : (
+    <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+      {receipt.verb !== "Deleted" && (
         <CheckIcon aria-hidden="true" className={cn("size-3", !faded && "text-primary")} />
       )}
       {receipt.verb}
@@ -266,22 +273,15 @@ function FailedItem({ receipt }: { receipt: TiboReceipt }) {
         <Icon aria-hidden="true" className="size-4" />
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="flex items-start justify-between gap-3">
-          <span
-            className={cn(
-              "min-w-0 leading-5 wrap-break-word",
-              action ? "text-xs text-muted-foreground" : "text-sm font-medium",
-            )}
-          >
-            {action ?? target}
-          </span>
-          <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] leading-5 font-medium text-destructive">
+        {action && <span className="text-xs text-muted-foreground">{action}</span>}
+        <span className="text-sm leading-5 font-medium wrap-break-word">{target}</span>
+        <Details>
+          {why && <span className="min-w-0 wrap-break-word">{why}</span>}
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1 font-medium text-destructive">
             <CircleAlertIcon aria-hidden="true" className="size-3" />
             Not done
           </span>
-        </span>
-        {action && <span className="text-sm leading-5 font-medium wrap-break-word">{target}</span>}
-        {why && <span className="mt-0.5 text-xs text-muted-foreground wrap-break-word">{why}</span>}
+        </Details>
       </span>
     </div>
   );
@@ -322,16 +322,15 @@ function Placeholder({
         >
           {titleOf(receipt)}
         </span>
-        {failed && (
-          <span className="text-xs text-muted-foreground">{missing ? "No longer exists" : "Couldn't load"}</span>
-        )}
+        <Details>
+          {failed && <span>{missing ? "No longer exists" : "Couldn't load"}</span>}
+          {(!failed || missing) && <Verb receipt={receipt} faded={missing} />}
+        </Details>
       </span>
-      {failed && !missing ? (
+      {failed && !missing && (
         <Button variant="outline" size="sm" disabled={result.waiting} onClick={retry}>
           Try again
         </Button>
-      ) : (
-        <Verb receipt={receipt} faded={missing} />
       )}
     </div>
   );
@@ -341,10 +340,14 @@ function Gone({ receipt }: { receipt: TiboReceipt }) {
   return (
     <div className={cn(shellClass, "items-center border-dashed bg-transparent")}>
       <Trash2Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 text-sm leading-5 text-muted-foreground line-through decoration-muted-foreground/60">
-        {titleOf(receipt)}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-sm leading-5 text-muted-foreground line-through decoration-muted-foreground/60 wrap-break-word">
+          {titleOf(receipt)}
+        </span>
+        <Details>
+          <Verb receipt={receipt} />
+        </Details>
       </span>
-      <Verb receipt={receipt} />
     </div>
   );
 }
@@ -375,17 +378,20 @@ function TaskItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
         title={task.title}
         done={settled}
         meta={
-          <TaskMeta
-            task={task}
-            status={task.status}
-            tag={tag && tag.systemKind !== "default" ? tag : undefined}
-            today={today}
-            overdue={isOverdue(task, today)}
-            showAssigned
-          />
+          <Details>
+            <TaskMeta
+              className="contents"
+              task={task}
+              status={task.status}
+              tag={tag && tag.systemKind !== "default" ? tag : undefined}
+              today={today}
+              overdue={isOverdue(task, today)}
+              showAssigned
+            />
+            <Verb receipt={receipt} />
+          </Details>
         }
       />
-      <Verb receipt={receipt} />
     </div>
   );
 }
@@ -406,7 +412,7 @@ function HabitItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
         onOpen={() => openHabit(habit)}
         title={habit.title}
         meta={
-          <span className="flex flex-wrap items-center gap-x-2.5 text-xs text-muted-foreground">
+          <Details>
             {habit.status === "paused" ? "Paused" : schedule}
             <span className="tabular-nums">
               {progress.done} of {progress.target}
@@ -417,10 +423,10 @@ function HabitItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
                 {streak}
               </span>
             )}
-          </span>
+            <Verb receipt={receipt} />
+          </Details>
         }
       />
-      <Verb receipt={receipt} />
     </div>
   );
 }
@@ -443,10 +449,12 @@ function GoalItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
         <span className={cn("text-sm font-semibold tabular-nums", done ? "text-success" : "text-tag-ink")}>
           {roundPercent(goal)}%
         </span>
-        <Verb receipt={receipt} />
       </div>
       <GoalBar goal={goal} className="w-full" />
-      {(goal.progressMode === "count" || goal.targetDate) && <GoalMeta goal={goal} today={today} />}
+      <Details>
+        <GoalMeta goal={goal} today={today} className="contents" />
+        <Verb receipt={receipt} />
+      </Details>
     </div>
   );
 }
@@ -471,8 +479,12 @@ function LinkItem({
       <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
         <Icon aria-hidden="true" className="size-4" />
       </span>
-      <span className="min-w-0 flex-1 text-sm leading-5 font-medium wrap-break-word">{titleOf(receipt)}</span>
-      <Verb receipt={receipt} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-sm leading-5 font-medium wrap-break-word">{titleOf(receipt)}</span>
+        <Details>
+          <Verb receipt={receipt} />
+        </Details>
+      </span>
     </Link>
   );
 }

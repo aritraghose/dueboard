@@ -125,6 +125,7 @@ export function TaskMeta({
   today,
   overdue,
   showAssigned,
+  className,
 }: {
   task: Task;
   status: TaskStatus;
@@ -132,13 +133,14 @@ export function TaskMeta({
   today: LocalDate;
   overdue: boolean;
   showAssigned: boolean | undefined;
+  className?: string;
 }) {
   const working = status === "working";
   const assigned = showAssigned ? task.assignedDate : null;
   if (!tag && !task.importance && !task.expectedMinutes && !task.deadlineDate && !working && !assigned) return null;
 
   return (
-    <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+    <span className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground", className)}>
       {working && (
         <span className="inline-flex items-center gap-1.5 font-medium text-primary">
           <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-primary" />
