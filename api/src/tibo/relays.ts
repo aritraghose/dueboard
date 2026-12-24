@@ -16,6 +16,11 @@ CREATE TABLE IF NOT EXISTS relay_cards (
 );
 `;
 
+const RELAY_RETRY_DELAYS_S = [60, 5 * 60, 30 * 60] as const;
+
+/** When to try a failed delivery again, or null once it's left to the slow sweep. */
+export const relayRetryDelay = (attempt: number): number | null => RELAY_RETRY_DELAYS_S[attempt] ?? null;
+
 const CLOSED: readonly TiboRelayStatus[] = ["answered", "declined", "expired", "cancelled"];
 
 export interface RelayCardRow {

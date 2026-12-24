@@ -489,8 +489,8 @@ Tibo tells A.
    recipient) and both quotas (A can pay 2 units, B 1). Then the `relays` row.
 2. A's agent calls B's agent directly (`getAgentByName(...).relaySync(id)`,
    DO RPC inside the AgentWorker). B's agent reads the relay from the domain
-   **as B**, checks both sides can pay the turn (else `holdRelay`: retried in
-   30 min), adds a hidden `system_event` row with the message wrapped as
+   **as B**, checks both sides can pay the turn (else `holdRelay`: left to
+   the sweep, below), adds a hidden `system_event` row with the message wrapped as
    `<relayed_message from="@a">…</relayed_message>` (escaped), marks it
    `delivered`, and schedules the **delivery turn**.
 3. B's delivery turn: persona, "right now", a relay section and the last 12
@@ -503,11 +503,16 @@ Tibo tells A.
 
 **Sync and retries**: each side's agent acts on a relay change once
 (`relay_cards` in DO SQLite, advanced synchronously), then acks it
-(`sender_synced`/`recipient_synced`). The AgentWorker's every-minute cron calls
-`relaySweep`: it expires open relays past `expires_at` (the sender is told; the
-recipient's agent only if it had shown it) and hands out up to 100 relays a
-side hasn't caught up on (20 s after the change, so the direct path goes
-first; then every 5 minutes).
+(`sender_synced`/`recipient_synced`). When a
+call to the other person's agent or a safety check fails, that agent retries on its own
+alarm after 1, 5 and 30 minutes (`relayReachRetry`, `relaySyncRetry`). Behind
+that is the 6-hourly maintenance sweep, `relaySweep`: it expires open relays
+past `expires_at` (the sender is told in the same run; the recipient's agent
+only if it had shown it) and hands out up to 100 relays a side hasn't caught
+up on (at least 20 s after the change, so the direct path goes first). Relays
+held because someone is out of messages wait for that sweep. A message the
+safety check blocks is closed as declined, and the sender's agent is called at
+once.
 
 **Security (enforced in code):**
 - Relayed text (and an answer coming back) is **untrusted data**: always

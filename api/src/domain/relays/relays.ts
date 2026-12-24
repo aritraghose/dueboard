@@ -421,6 +421,9 @@ export const sweepRelays = Effect.fn("sweepRelays")(function* () {
       status: "expired",
       senderSynced: false,
       recipientSynced: sql`${Relays.status} = 'pending'`,
+      retryAt: null,
+      // Kept, so the grace period below doesn't put the news off until the next sweep, hours away.
+      updatedAt: sql`${Relays.updatedAt}`,
     })
     .where(and(inArray(Relays.status, openStatuses), lte(Relays.expiresAt, now)))
     .pipe(orDieOnDbError);

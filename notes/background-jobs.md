@@ -17,6 +17,7 @@ One system for Dueboard's background jobs (memory v2 jobs, cron sweeps, proactiv
 | `proactiveFire` (+ `replanProactive`) | `TiboAgent` DO alarms (3 Date slots/user) | ≤3×/day opted-in (`:00`/`:30`, `15:00` local) | **Yes, per user** (`lastActive` on dormancy; else settings + day + session + usage + `setUnread`) | Recall + chat model (2 quota units) | **Main Neon risk:** ~1.9 CU-h/mo for 1 user; up to ~30 CU-h/mo across global TZs |
 | `reminderFire` | `TiboAgent` DO alarm (`reminders.ts`) | Exact user time (15s retry) | Only `setTiboUnread(true)` if offline | None (pre-written text) | Negligible |
 | `relayTurnFire` | `TiboAgent` DO alarm (`relaySync`) | +1s on relay event (10s retry) | Relay + quota + profile + charge | Chat model (1 unit/side) | Rare; Neon already warm |
+| `relayReachRetry`, `relaySyncRetry` | `TiboAgent` DO alarm | 1, 5 and 30 min after a failed relay delivery or safety check | Relay + quota | Safety check only | Rare; at most 3 tries |
 | `AskAgent.expire` | `AskAgent` DO alarm (`AskAgent.ts`) | Once after 1h idle → `destroy()` | None | None | Free cleanup |
 
 *Also inline:* `TiboAgent.onStart()` opportunistically prunes `activity_log`, `proactive_log`, and orphan R2 files (0 Neon/AI). `PATCH /memories/:id` re-embeds and upserts `m:<id>` inline, falling back to a `memory.run` job if embedding or Vectorize fails.

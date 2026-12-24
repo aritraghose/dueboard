@@ -142,6 +142,7 @@ import {
   RelayCards,
   receivedEventBody,
   relayListView,
+  relayRetryDelay,
   sentEventBody,
   withoutAnswer,
 } from "./relays.ts";
@@ -175,6 +176,11 @@ const RELAY_TURN_RETRY_S = 10;
 interface RelayTurn {
   readonly relayId: string;
   readonly kind: "deliver" | "outcome" | "expired";
+}
+
+interface RelayRetry {
+  readonly relayId: string;
+  readonly attempt: number;
 }
 
 interface CheckInTrigger {
@@ -1929,43 +1935,77 @@ export class TiboAgent extends Agent<AgentEnv> {
     this.reachPeer(relay);
   }
 
-  private reachPeer(relay: RelayJson) {
+  private reachPeer(relay: RelayJson, attempt = 0) {
     void this.keepAliveWhile(async () => {
       try {
         const peer = await getAgentByName(
           this.env.TiboAgent as unknown as DurableObjectNamespace<TiboAgent>,
           relay.person.userId,
         );
-        await peer.relaySync(relay.id);
+        const { ok } = await peer.relaySync(relay.id);
+        if (!ok) throw new Error("The other person's agent couldn't read the message");
       } catch (error) {
-        console.error("Reaching the other Tibo failed; the sweep will retry", relay.id, error);
+        console.error("Reaching the other person's agent failed; retrying later", relay.id, error);
+        await this.retryRelay("relayReachRetry", relay.id, attempt);
       }
     });
   }
 
+  /** Short failures are retried on this agent's own alarm. After the last try it's left to the sweep. */
+  private async retryRelay(callback: "relayReachRetry" | "relaySyncRetry", relayId: string, attempt: number) {
+    const delay = relayRetryDelay(attempt);
+    if (delay === null) return;
+    await this.schedule(delay, callback, { relayId, attempt: attempt + 1 } satisfies RelayRetry, { idempotent: true });
+  }
+
+  async relayReachRetry({ relayId, attempt }: RelayRetry) {
+    const got = await relayClient(this.env.DOMAIN, this.name).get(relayId);
+    if (got.ok) this.reachPeer(got.value, attempt);
+    else if (got.error.tag === "Unavailable") await this.retryRelay("relayReachRetry", relayId, attempt);
+  }
+
+  async relaySyncRetry({ relayId, attempt }: RelayRetry) {
+    await this.syncRelay(relayId, attempt);
+  }
+
   async relaySync(relayId: string) {
-    const relays = relayClient(this.env.DOMAIN, this.name);
-    const got = await relays.get(relayId);
-    if (!got.ok) return { ok: false as const };
-    if (got.value.direction === "in") await this.syncReceived(got.value);
-    else await this.syncSent(got.value);
+    return this.syncRelay(relayId, 0);
+  }
+
+  private async syncRelay(relayId: string, attempt: number) {
+    const got = await relayClient(this.env.DOMAIN, this.name).get(relayId);
+    if (!got.ok) {
+      if (attempt > 0 && got.error.tag === "Unavailable") await this.retryRelay("relaySyncRetry", relayId, attempt);
+      return { ok: false as const };
+    }
+    if (got.value.direction === "in") await this.syncReceived(got.value, attempt);
+    else await this.syncSent(got.value, attempt);
     return { ok: true as const };
   }
 
-  private async syncReceived(relay: RelayJson) {
+  /** Whether both people can pay for a relay turn; "unknown" when the check itself failed. */
+  private async relayAffordable(relay: RelayJson): Promise<"yes" | "no" | "unknown"> {
+    const usage = usageClient(this.env.DOMAIN);
+    try {
+      const checks = await Promise.all([
+        usage.check(this.name, RELAY_UNITS_PER_SIDE),
+        usage.check(relay.person.userId, RELAY_UNITS_PER_SIDE),
+      ]);
+      return checks.every((check) => check.allowed) ? "yes" : "no";
+    } catch {
+      return "unknown";
+    }
+  }
+
+  private async syncReceived(relay: RelayJson, attempt: number) {
     const relays = relayClient(this.env.DOMAIN, this.name);
     if (relay.status === "pending" || relay.status === "delivered") {
       if (!this.cards.get(relay.id)) {
-        const usage = usageClient(this.env.DOMAIN);
-        const affordable = await Promise.all([
-          usage.check(this.name, RELAY_UNITS_PER_SIDE),
-          usage.check(relay.person.userId, RELAY_UNITS_PER_SIDE),
-        ]).then(
-          (checks) => checks.every((check) => check.allowed),
-          () => false,
-        );
-        if (!affordable) {
+        const affordable = await this.relayAffordable(relay);
+        if (affordable !== "yes") {
           await relays.hold(relay.id);
+          // Being out of messages can last for days, so only a failed check is worth trying again soon.
+          if (affordable === "unknown") await this.retryRelay("relaySyncRetry", relay.id, attempt);
           if (this.dev) console.log("Tibo relay held for quota", relay.id);
           return;
         }
@@ -1978,6 +2018,7 @@ export class TiboAgent extends Agent<AgentEnv> {
             });
         if (action === "hold") {
           await relays.hold(relay.id);
+          await this.retryRelay("relaySyncRetry", relay.id, attempt);
           return;
         }
         if (action === "block") {
@@ -1985,7 +2026,10 @@ export class TiboAgent extends Agent<AgentEnv> {
           if (!known) this.withholdRelay(relay.id);
           if (relay.status === "pending") await relays.delivered(relay.id);
           const declined = await relays.decline(relay.id);
-          if (declined.ok) await relays.ack(relay.id, declined.value.status);
+          if (declined.ok) {
+            await relays.ack(relay.id, declined.value.status);
+            this.reachPeer(declined.value);
+          }
           if (!known) await this.sayLine(blockedMessageLine(relay), crypto.randomUUID());
           return;
         }
@@ -2005,7 +2049,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     await relays.ack(relay.id, relay.status);
   }
 
-  private async syncSent(relay: RelayJson) {
+  private async syncSent(relay: RelayJson, attempt: number) {
     const relays = relayClient(this.env.DOMAIN, this.name);
     if (relay.status === "pending" || relay.status === "delivered") {
       await relays.ack(relay.id, relay.status);
@@ -2019,6 +2063,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       });
       if (action === "hold") {
         await relays.hold(relay.id);
+        await this.retryRelay("relaySyncRetry", relay.id, attempt);
         return;
       }
       if (action === "block") {
@@ -2086,14 +2131,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       }
       const fallback = kind === "deliver" ? deliveryFallback(relay) : outcomeFallback(relay);
       const usage = usageClient(this.env.DOMAIN);
-      const affordable = await Promise.all([
-        usage.check(this.name, RELAY_UNITS_PER_SIDE),
-        usage.check(relay.person.userId, RELAY_UNITS_PER_SIDE),
-      ]).then(
-        (checks) => checks.every((check) => check.allowed),
-        () => false,
-      );
-      if (!affordable) {
+      if ((await this.relayAffordable(relay)) !== "yes") {
         await this.sayLine(fallback, turnId, { relayTurn: relayId });
         return sinceSeq;
       }
