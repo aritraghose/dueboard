@@ -7,6 +7,8 @@ export interface PendingMessage {
   readonly createdAt: number;
   readonly replyTo?: TiboQuote;
   readonly attachments?: readonly TiboAttachment[];
+  /** Tibo's side refused it, so it was never saved. */
+  readonly failed?: boolean;
 }
 
 export interface EphemeralBubble {
@@ -69,6 +71,17 @@ export function createTiboStore() {
 
   const markRead = () => socket?.send(JSON.stringify({ type: "read" }));
 
+  const deliver = ({ clientId, body, replyTo, attachments = [] }: PendingMessage) =>
+    socket?.send(
+      JSON.stringify({
+        type: "send",
+        text: body,
+        clientId,
+        ...(replyTo ? { replyTo: replyTo.id } : {}),
+        ...(attachments.length > 0 ? { attachments: attachments.map((attachment) => attachment.id) } : {}),
+      }),
+    );
+
   const receive = (frame: TiboServerFrame) => {
     switch (frame.type) {
       case "history":
@@ -89,6 +102,8 @@ export function createTiboStore() {
           },
         });
         if (viewers > 0 && frame.unread) markRead();
+        // Whatever is still pending was lost with the last connection. A repeat isn't saved twice.
+        for (const pending of state.pending) if (!pending.failed) deliver(pending);
         return;
       case "read":
         onRead?.();
@@ -108,10 +123,14 @@ export function createTiboStore() {
         return;
       case "bubble": {
         const { message } = frame;
-        if (state.messages.some((existing) => existing.id === message.id)) return;
+        const pending = state.pending.filter((pending) => pending.clientId !== message.clientId);
+        if (state.messages.some((existing) => existing.id === message.id)) {
+          if (pending.length !== state.pending.length) set({ pending });
+          return;
+        }
         set({
           messages: [...state.messages, message],
-          pending: state.pending.filter((pending) => pending.clientId !== message.clientId),
+          pending,
           ...(message.role === "tibo" ? { errorBubble: null } : {}),
           ...(message.role === "tibo" && viewers === 0 ? { unread: true } : {}),
         });
@@ -177,7 +196,13 @@ export function createTiboStore() {
                 errorBubble: { id: crypto.randomUUID(), body: frame.bubble, createdAt: Date.now() },
                 ...(viewers === 0 ? { unread: true } : {}),
               }
-            : { awaitingReply: false, notice: frame.message },
+            : {
+                awaitingReply: false,
+                notice: frame.message,
+                pending: state.pending.map((pending) =>
+                  pending.clientId === frame.clientId ? { ...pending, failed: true } : pending,
+                ),
+              },
         );
         return;
     }
@@ -205,35 +230,42 @@ export function createTiboStore() {
     send(text: string, replyTo?: TiboMessage, attachments: readonly TiboAttachment[] = []): boolean {
       const body = text.trim();
       if ((!body && attachments.length === 0) || !socket) return false;
-      const clientId = crypto.randomUUID();
-      socket.send(
-        JSON.stringify({
-          type: "send",
-          text: body,
-          clientId,
-          ...(replyTo ? { replyTo: replyTo.id } : {}),
-          ...(attachments.length > 0 ? { attachments: attachments.map((attachment) => attachment.id) } : {}),
-        }),
-      );
       const quote = replyTo
         ? { id: replyTo.id, role: replyTo.role, body: replyTo.body || fileNames(replyTo.attachments) }
         : undefined;
+      const pending: PendingMessage = {
+        clientId: crypto.randomUUID(),
+        body,
+        createdAt: Date.now(),
+        ...(quote ? { replyTo: quote } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+      };
+      deliver(pending);
       set({
-        pending: [
-          ...state.pending,
-          {
-            clientId,
-            body,
-            createdAt: Date.now(),
-            ...(quote ? { replyTo: quote } : {}),
-            ...(attachments.length > 0 ? { attachments } : {}),
-          },
-        ],
+        pending: [...state.pending, pending],
         awaitingReply: true,
         notice: null,
         errorBubble: null,
       });
       return true;
+    },
+    /** Sends a refused message again. */
+    resend(clientId: string) {
+      const refused = state.pending.find((pending) => pending.clientId === clientId);
+      if (!refused || !socket) return;
+      const { failed: _failed, ...pending } = refused;
+      deliver(pending);
+      set({
+        pending: state.pending.map((existing) => (existing.clientId === clientId ? pending : existing)),
+        awaitingReply: true,
+        notice: null,
+      });
+    },
+    /** Asks Tibo again for the reply that failed. */
+    retry() {
+      if (!socket) return;
+      socket.send(JSON.stringify({ type: "retry" }));
+      set({ awaitingReply: true, notice: null, errorBubble: null });
     },
     clearAwaitingReply() {
       if (state.awaitingReply) set({ awaitingReply: false });
@@ -242,7 +274,9 @@ export function createTiboStore() {
       socket?.send(JSON.stringify({ type: "react", messageId, emoji }));
     },
     confirm(actionId: string, approve: boolean) {
-      socket?.send(JSON.stringify({ type: "confirm", actionId, approve }));
+      if (!socket) return;
+      socket.send(JSON.stringify({ type: "confirm", actionId, approve }));
+      if (state.notice) set({ notice: null });
     },
     loadOlder() {
       const oldest = state.messages[0];

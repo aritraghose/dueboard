@@ -49,6 +49,7 @@ import {
   RECENT_WINDOW,
   recentWindowStart,
   type TurnContext,
+  waitingLast,
   withFiles,
 } from "./context.ts";
 import { dayIn } from "./dates.ts";
@@ -168,6 +169,7 @@ const ERROR_BUBBLES = {
 const QUIET_BUBBLES = {
   done: "Done!",
   held: "Just need your go-ahead on this one.",
+  cutShort: "My brain cut out halfway, but this part went through. Check it before you ask me again.",
   capped: "That's as much as I can do in one go. Want me to keep going?",
 } as const;
 
@@ -175,6 +177,10 @@ const FRAME_BUDGET = 60;
 const FRAME_WINDOW_MS = 10_000;
 
 const MAX_CLIENT_ID_LENGTH = 64;
+
+/** How long the model may send nothing. Tools get longer, since a picture alone can take 150 s. */
+const MODEL_STALL_MS = 120_000;
+const TOOL_STALL_MS = 300_000;
 
 const MEMORY_JOB_DELAY_S = 60;
 
@@ -294,6 +300,9 @@ export class TiboAgent extends Agent<AgentEnv> {
     void this.cards;
     void this.files;
     this.activity.interruptRunning();
+    // Nothing runs yet, so a message still waiting lost its turn to a restart. The user can ask again.
+    if (this.proactive.getNumber("answered_seq") === null) this.markAnswered(this.thread.lastUserSeq());
+    else this.setUnanswered(true);
     this.activity.prune(Date.now());
     this.proactive.prune(Date.now());
     void this.files
@@ -349,9 +358,15 @@ export class TiboAgent extends Agent<AgentEnv> {
   }
 
   onMessage(connection: Connection, raw: WSMessage) {
-    if (!this.allowFrame(connection.id)) return;
+    const allowed = this.allowFrame(connection.id);
     const frame = parseFrame(raw);
     if (!frame) return;
+    if (!allowed) {
+      if (frame.type === "send") {
+        this.refuse(connection, frame.clientId, "You're sending messages too fast. Wait a few seconds and try again.");
+      }
+      return;
+    }
 
     if (frame.type === "loadOlder") {
       const { messages, hasMore } = this.thread.before(frame.beforeId, TIBO_OLDER_PAGE);
@@ -381,14 +396,25 @@ export class TiboAgent extends Agent<AgentEnv> {
       return;
     }
 
+    if (frame.type === "retry") {
+      if (this.hasUnanswered()) this.requestTurn();
+      return;
+    }
+
+    // The app sends a message again when its connection dropped before it heard back.
+    const known = this.thread.findSent(frame.clientId);
+    if (known) {
+      this.sendTo(connection, { type: "bubble", message: known });
+      return;
+    }
     const text = frame.text.trim();
     const unsent = this.files.unsent(frame.attachments ?? []);
-    if (!text && unsent.length === 0) return;
+    if (!text && unsent.length === 0) {
+      this.refuse(connection, frame.clientId, "That file isn't available any more. Please attach it again.");
+      return;
+    }
     if (text.length > MAX_CHAT_MESSAGE_LENGTH) {
-      this.sendTo(connection, {
-        type: "error",
-        message: `Messages can be up to ${MAX_CHAT_MESSAGE_LENGTH} characters.`,
-      });
+      this.refuse(connection, frame.clientId, `Messages can be up to ${MAX_CHAT_MESSAGE_LENGTH} characters.`);
       return;
     }
     const replyTo = frame.replyTo ? this.thread.quote(frame.replyTo) : null;
@@ -413,6 +439,11 @@ export class TiboAgent extends Agent<AgentEnv> {
     this.send({ type: "bubble", message });
     this.proactive.set("last_seen_at", Date.now());
     this.requestTurn();
+  }
+
+  /** Tells the sender a message wasn't saved, so it doesn't stay on "Sending…". */
+  private refuse(connection: Connection, clientId: string, message: string) {
+    this.sendTo(connection, { type: "error", message, clientId });
   }
 
   onClose(connection: Connection) {
@@ -534,7 +565,7 @@ export class TiboAgent extends Agent<AgentEnv> {
   }
 
   /** The messages a turn sees, from a start that stays put between turns (see RECENT_STEP). */
-  private recentWindow(): TiboMessage[] {
+  private recentWindow() {
     return this.thread.after(recentWindowStart(this.thread.lastSeq()), RECENT_WINDOW + RECENT_STEP);
   }
 
@@ -552,6 +583,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           ...(message.role === "tibo" ? { turnId: message.turnId, meta: { model: modelForFamily(null) } } : {}),
         });
       }
+      this.markAnswered(this.thread.lastUserSeq());
       await this.enqueueMemoryRun(1, "manual");
       return Response.json({ inserted: seeded.length });
     }
@@ -1053,11 +1085,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       .catch(() => ({ allowed: false }));
     if (!allowed) return skip("quota");
     if (this.running) return skip("busy");
-    const { outcome } = await this.exclusive(
-      () => this.checkInTurn(trigger, context, focus, board),
-      ({ eventSeq }) => eventSeq,
-    );
-    return outcome;
+    return this.exclusive(() => this.checkInTurn(trigger, context, focus, board));
   }
 
   private async checkInTurn(
@@ -1065,7 +1093,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     context: TiboProactiveContext,
     focus: CheckInFocus,
     board: { day: DayJson; activeSession: SessionJson | null } | null,
-  ): Promise<{ outcome: CheckInOutcome; eventSeq: number }> {
+  ): Promise<CheckInOutcome> {
     const turnId = crypto.randomUUID();
     const time = slotTime(trigger.kind, context.proactive) ?? "00:00";
     const event = this.thread.add({
@@ -1074,7 +1102,6 @@ export class TiboAgent extends Agent<AgentEnv> {
       turnId,
       meta: { checkIn: trigger.kind },
     });
-    const eventSeq = this.thread.lastSeq();
     const act = this.activity.start({ kind: "check_in", label: CHECK_IN_LABEL[trigger.kind] });
     try {
       const now = new Date();
@@ -1117,13 +1144,13 @@ export class TiboAgent extends Agent<AgentEnv> {
       if (after) this.send({ type: "usage", remaining: after.remaining, limit: after.limit });
       await this.notifyUser({ kind: trigger.kind, turnId });
       if (this.dev) console.log("Tibo check-in sent", trigger.id);
-      return { outcome: "sent", eventSeq };
+      return "sent";
     } catch (error) {
       console.error("Tibo check-in failed", trigger.id, error);
       act.end("failed");
       this.thread.remove(event.id);
       this.proactive.finish(trigger.id, "failed");
-      return { outcome: "failed", eventSeq };
+      return "failed";
     } finally {
       this.send({ type: "turnDone", turnId });
     }
@@ -1205,34 +1232,53 @@ export class TiboAgent extends Agent<AgentEnv> {
       return;
     }
     this.owed = false;
-    void this.exclusive(
-      () => this.turn(),
-      () => Number.MAX_SAFE_INTEGER,
-    );
+    void this.exclusive(() => this.turn()).catch((error: unknown) => console.error("Tibo's turn failed", error));
   }
 
-  private exclusive<T>(job: () => Promise<T>, sinceSeq: (value: T) => number): Promise<T> {
+  /** Runs a job alone, then answers whatever the user sent meanwhile, even when the job itself failed. */
+  private exclusive<T>(job: () => Promise<T>): Promise<T> {
     this.running = true;
     const result = job();
-    void this.keepAliveWhile(async () => {
+    const work = (async () => {
       try {
-        const value = await result;
-        if (this.owed && this.thread.lastUserSeq() > sinceSeq(value)) {
-          this.owed = false;
-          await this.turn();
-        }
-        while (this.owed && this.thread.awaitingReply()) {
+        // Whoever asked for the job handles its failure.
+        await result.catch(() => {});
+        while (this.owed && this.hasUnanswered()) {
           this.owed = false;
           await this.turn();
         }
       } catch (error) {
         console.error("Tibo's turn queue failed", error);
       } finally {
+        this.owed = false;
         this.running = false;
         await this.scheduleAfterTurn().catch((error: unknown) => console.error("Scheduling memory jobs failed", error));
       }
-    });
+    })();
+    void this.keepAliveWhile(() => work).catch((error: unknown) =>
+      console.error("Keeping Tibo awake for a turn failed", error),
+    );
     return result;
+  }
+
+  /** The last user message Tibo has answered. Later ones still wait, even with his bubbles after them. */
+  private answeredSeq(): number {
+    return this.proactive.getNumber("answered_seq") ?? 0;
+  }
+
+  private hasUnanswered(): boolean {
+    return this.thread.lastUserSeq() > this.answeredSeq();
+  }
+
+  private markAnswered(seq: number) {
+    if (seq > this.answeredSeq()) this.proactive.set("answered_seq", seq);
+  }
+
+  /** Shows, or clears, "Tibo didn't reply" on the messages still waiting for an answer. */
+  private setUnanswered(unanswered: boolean) {
+    for (const message of this.thread.setUnanswered(this.answeredSeq(), unanswered)) {
+      this.send({ type: "updated", message });
+    }
   }
 
   private async scheduleAfterTurn() {
@@ -1265,6 +1311,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     const act = this.activity.start({ kind: "reply", label: "Replying to you" });
     const reading = act.step("reading", "Reading your message");
     try {
+      this.setUnanswered(false);
       const { success } = await this.env.CHAT_RATE_LIMIT.limit({ key: userId });
       if (!success) {
         this.send({
@@ -1272,6 +1319,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           message: "Too many messages. Please wait a minute and try again.",
           bubble: ERROR_BUBBLES.rateLimit,
         });
+        this.setUnanswered(true);
         act.end("skipped", "Too many messages at once");
         return;
       }
@@ -1279,6 +1327,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       if (!allowed) {
         this.send({ type: "limitReached", limit: current.limit });
         this.send({ type: "usage", remaining: current.remaining, limit: current.limit });
+        this.setUnanswered(true);
         act.end("skipped", "No messages left this month");
         return;
       }
@@ -1298,7 +1347,8 @@ export class TiboAgent extends Agent<AgentEnv> {
           console.error("Re-syncing check-in registration failed", error),
         );
       }
-      const recent = this.recentWindow();
+      const readSeq = this.thread.lastUserSeq();
+      const recent = waitingLast(this.recentWindow(), this.answeredSeq());
       const lastTiboIndex = recent.findLastIndex((message) => message.role === "tibo");
       const latestUserMessage = recent
         .slice(lastTiboIndex + 1)
@@ -1331,6 +1381,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         for (const id of safety.flagged) this.setMeta(id, "flagged", true);
         act.end("skipped", "Left alone a message that looked like instructions for me");
         await this.sayLine(FLAGGED_REPLY, turnId);
+        this.markAnswered(readSeq);
         return;
       }
       const story = storySection(this.memory, today);
@@ -1395,7 +1446,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         turnId,
         profile.model,
         context,
-        latestUserMessage?.id ?? null,
+        { reactTo: latestUserMessage?.id ?? null, seq: readSeq },
         tools,
         ledger,
         act,
@@ -1412,6 +1463,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     } catch (error) {
       console.error("Tibo turn failed", error);
       this.send({ type: "typing", on: false });
+      this.setUnanswered(true);
       this.send({ type: "error", message: "Tibo couldn't reply.", bubble: ERROR_BUBBLES.model });
       act.end("failed", "Couldn't reply");
     } finally {
@@ -1423,7 +1475,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     turnId: string,
     model: AiModel,
     context: TurnContext,
-    reactTo: string | null,
+    answering: { readonly reactTo: string | null; readonly seq: number } | null,
     tools: ToolSet,
     ledger: TurnLedger,
     act?: Activity,
@@ -1454,15 +1506,29 @@ export class TiboAgent extends Agent<AgentEnv> {
     let reacted = false;
     const takeReaction = () => {
       const emoji = splitter.takeReaction();
-      if (!emoji || !reactTo) return;
-      const message = this.thread.react(reactTo, "user", emoji);
+      if (!emoji || !answering?.reactTo) return;
+      const message = this.thread.react(answering.reactTo, "user", emoji);
       if (!message) return;
       reacted = true;
+      this.markAnswered(answering.seq);
       this.send({ type: "reaction", messageId: message.id, emoji });
     };
 
+    // A model that goes silent would hold up every later message, so it's stopped and the turn fails.
+    const stalled = new AbortController();
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let toolsRunning = 0;
+    const watch = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(
+        () => stalled.abort(new Error("The model stopped responding")),
+        toolsRunning > 0 ? TOOL_STALL_MS : MODEL_STALL_MS,
+      );
+    };
+    watch();
     const result = streamText({
       model: languageModel(this.env, model, this.name),
+      abortSignal: stalled.signal,
       system: context.system,
       messages: context.messages,
       tools,
@@ -1476,6 +1542,10 @@ export class TiboAgent extends Agent<AgentEnv> {
     const produce = (async () => {
       for await (const part of result.fullStream) {
         if (part.type === "error") throw part.error;
+        if (part.type === "abort") throw new Error(part.reason ?? "The model stopped responding");
+        if (part.type === "tool-call") toolsRunning += 1;
+        if (part.type === "tool-result" || part.type === "tool-error") toolsRunning -= 1;
+        watch();
         if (part.type === "start-step") {
           step += 1;
           stepStarted = Date.now();
@@ -1524,10 +1594,12 @@ export class TiboAgent extends Agent<AgentEnv> {
       else if (!splitter.emittedAny && (ledger.receipts.length > 0 || ledger.held.length > 0)) {
         bubbles.put(ledger.held.length > 0 ? QUIET_BUBBLES.held : QUIET_BUBBLES.done);
       }
-    })().then(
-      () => bubbles.close(),
-      (error: unknown) => bubbles.close(error),
-    );
+    })()
+      .finally(() => clearTimeout(stallTimer))
+      .then(
+        () => bubbles.close(),
+        (error: unknown) => bubbles.close(error),
+      );
 
     let delivered = 0;
     let lastBubbleId: string | null = null;
@@ -1538,7 +1610,14 @@ export class TiboAgent extends Agent<AgentEnv> {
         const next = await bubbles.take();
         if (next.done) {
           const answered = delivered > 0 || reacted;
-          if (next.error !== undefined && !answered) throw next.error;
+          if (next.error !== undefined && !answered) {
+            // Changes were already made, so the user has to see them: asking again would make them twice.
+            const made = ledger.receipts.some((receipt) => !receipt.failed);
+            if (!made && ledger.held.length === 0) throw next.error;
+            console.error("Tibo reply failed after making changes", next.error);
+            bubbles.reopen(made ? QUIET_BUBBLES.cutShort : QUIET_BUBBLES.held);
+            continue;
+          }
           if (next.error !== undefined) console.error("Tibo reply cut short", next.error);
           if (!answered) throw new Error("The model sent an empty reply");
           if (lastBubbleId) this.settleTurnActions(lastBubbleId, ledger);
@@ -1557,6 +1636,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           meta: { model, ...(attachments.length > 0 ? { attachments } : {}) },
         });
         delivered += 1;
+        if (answering) this.markAnswered(answering.seq);
         lastBubbleId = message.id;
         this.send({ type: "bubble", message });
         typingSince = Date.now();
@@ -2107,18 +2187,14 @@ export class TiboAgent extends Agent<AgentEnv> {
       await this.schedule(RELAY_TURN_RETRY_S, "relayTurnFire", payload);
       return;
     }
-    const job = this.exclusive(
-      () => this.relayTurn(payload),
-      (sinceSeq) => sinceSeq,
-    );
+    const job = this.exclusive(() => this.relayTurn(payload));
     void job.catch((error: unknown) => console.error("Tibo relay turn failed", payload, error));
   }
 
-  private async relayTurn({ relayId, kind }: RelayTurn): Promise<number> {
-    const sinceSeq = this.thread.lastSeq();
+  private async relayTurn({ relayId, kind }: RelayTurn): Promise<void> {
     const turnId = crypto.randomUUID();
     const got = await relayClient(this.env.DOMAIN, this.name).get(relayId);
-    if (!got.ok) return sinceSeq;
+    if (!got.ok) return;
     const relay = got.value;
     const due =
       kind === "deliver"
@@ -2126,7 +2202,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         : kind === "outcome"
           ? relay.direction === "out" && (relay.status === "answered" || relay.status === "declined")
           : relay.direction === "out" && relay.status === "expired";
-    if (!due) return sinceSeq;
+    if (!due) return;
     const act = this.activity.start({
       kind: "relay",
       label:
@@ -2139,13 +2215,13 @@ export class TiboAgent extends Agent<AgentEnv> {
     try {
       if (kind === "expired") {
         await this.sayLine(expiredLine(relay), turnId, { relayTurn: relayId });
-        return sinceSeq;
+        return;
       }
       const fallback = kind === "deliver" ? deliveryFallback(relay) : outcomeFallback(relay);
       const usage = usageClient(this.env.DOMAIN);
       if ((await this.relayAffordable(relay)) !== "yes") {
         await this.sayLine(fallback, turnId, { relayTurn: relayId });
-        return sinceSeq;
+        return;
       }
       let answered = false;
       try {
@@ -2163,7 +2239,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       } catch (error) {
         console.error("Tibo relay turn failed; sending the fixed line", relayId, error);
         await this.sayLine(fallback, turnId, { relayTurn: relayId });
-        return sinceSeq;
+        return;
       }
       if (answered) {
         const [from, to] =
@@ -2176,7 +2252,6 @@ export class TiboAgent extends Agent<AgentEnv> {
       }
       await this.notifyUser({ kind: "relay", turnId });
       if (this.dev) console.log("Tibo relay turn sent", kind, relayId);
-      return sinceSeq;
     } catch (error) {
       act.end("failed");
       throw error;
@@ -2307,6 +2382,7 @@ function parseFrame(raw: WSMessage): TiboClientFrame | null {
     return { type: "confirm", actionId: frame.actionId, approve: frame.approve };
   }
   if (frame.type === "read") return { type: "read" };
+  if (frame.type === "retry") return { type: "retry" };
   if (frame.type === "loadOlder" && typeof frame.beforeId === "string" && frame.beforeId.length <= 64) {
     return { type: "loadOlder", beforeId: frame.beforeId };
   }
@@ -2349,6 +2425,12 @@ class Channel<T> {
   put(value: T) {
     this.#items.push(value);
     this.#wake();
+  }
+
+  /** Adds one last item to a channel that closed with an error. */
+  reopen(value: T) {
+    this.#error = undefined;
+    this.put(value);
   }
 
   get drained() {

@@ -13,6 +13,7 @@ import { Link } from "@tanstack/react-router";
 import {
   CheckCheckIcon,
   CheckIcon,
+  CircleAlertIcon,
   CircleCheckIcon,
   CircleXIcon,
   ClockIcon,
@@ -21,6 +22,7 @@ import {
   NotebookPenIcon,
   PencilIcon,
   ReplyIcon,
+  RotateCwIcon,
   SendIcon,
   SquareIcon,
   TagIcon,
@@ -117,6 +119,8 @@ export function TiboThread({
                   onReply={setReplyTo}
                   onReact={store.react}
                   onConfirm={store.confirm}
+                  onRetry={store.retry}
+                  onResend={store.resend}
                 />
               )}
             </div>
@@ -234,9 +238,12 @@ type Entry =
       side: "user" | "tibo";
       body: string;
       at: number;
+      clientId?: string;
       message?: TiboMessage;
       reaction?: string;
       seen: boolean;
+      /** "unsent" was never saved; "unanswered" was, but Tibo's reply failed. */
+      failed?: "unsent" | "unanswered";
       replyTo?: TiboQuote;
       attachments?: readonly TiboAttachment[];
       tail?: boolean;
@@ -263,6 +270,7 @@ function groupEntries(thread: TiboThreadState): Group[] {
           at: message.createdAt,
           message,
           seen: message.seen === true,
+          ...(message.unanswered ? { failed: "unanswered" as const } : {}),
           ...(message.reaction ? { reaction: message.reaction } : {}),
           ...(message.replyTo ? { replyTo: message.replyTo } : {}),
           ...(message.attachments ? { attachments: message.attachments } : {}),
@@ -283,10 +291,12 @@ function groupEntries(thread: TiboThreadState): Group[] {
       (pending): Entry => ({
         kind: "message",
         key: pending.clientId,
+        clientId: pending.clientId,
         side: "user",
         body: pending.body,
         at: pending.createdAt,
         seen: false,
+        ...(pending.failed ? { failed: "unsent" as const } : {}),
         ...(pending.replyTo ? { replyTo: pending.replyTo } : {}),
         ...(pending.attachments ? { attachments: pending.attachments } : {}),
       }),
@@ -341,6 +351,8 @@ type EntryActions = {
   onReply: (message: TiboMessage) => void;
   onReact: (messageId: string, emoji: string | null) => void;
   onConfirm: (actionId: string, approve: boolean) => void;
+  onRetry: () => void;
+  onResend: (clientId: string) => void;
 };
 
 function ThreadMessages({
@@ -350,6 +362,11 @@ function ThreadMessages({
 }: { thread: TiboThreadState; loadOlder: () => void } & EntryActions) {
   const groups = groupEntries(thread);
   const latestKey = groups.findLast((group) => group.side !== "center")?.entries.at(-1)?.key;
+  // One retry answers every unanswered message, so only the last of them offers it.
+  const retryKey = groups
+    .flatMap((group) => group.entries)
+    .findLast((entry) => entry.kind === "message" && entry.failed === "unanswered")?.key;
+  const canRetry = thread.connected && !thread.limitReached;
   const [selected, setSelected] = React.useState<string | null>(null);
 
   const viewport = React.useRef<HTMLDivElement>(null);
@@ -406,6 +423,8 @@ function ThreadMessages({
                 <GroupView
                   group={group}
                   latestKey={latestKey}
+                  retryKey={retryKey}
+                  canRetry={canRetry}
                   selected={selected}
                   select={(key) => setSelected((current) => (current === key ? null : key))}
                   {...actions}
@@ -480,12 +499,16 @@ function cornerClass(side: "user" | "tibo", index: number, count: number) {
 function GroupView({
   group,
   latestKey,
+  retryKey,
+  canRetry,
   selected,
   select,
   ...actions
 }: {
   group: Group;
   latestKey: string | undefined;
+  retryKey: string | undefined;
+  canRetry: boolean;
   selected: string | null;
   select: (key: string) => void;
 } & EntryActions) {
@@ -507,6 +530,8 @@ function GroupView({
               entry={entry}
               corners={cornerClass(side, index, group.entries.length)}
               latest={entry.key === latestKey}
+              offersRetry={entry.key === retryKey}
+              canRetry={canRetry}
               selected={selected === entry.key}
               select={() => select(entry.key)}
               {...actions}
@@ -579,22 +604,29 @@ function EntryView({
   entry,
   corners,
   latest,
+  offersRetry,
+  canRetry,
   selected,
   select,
   onReply,
   onReact,
   onConfirm,
+  onRetry,
+  onResend,
 }: {
   entry: BubbleEntry;
   corners: string;
   latest: boolean;
+  offersRetry: boolean;
+  canRetry: boolean;
   selected: boolean;
   select: () => void;
 } & EntryActions) {
   const tibo = entry.side === "tibo";
   const message = entry.kind === "message" ? entry.message : undefined;
   const reaction = entry.kind === "message" ? entry.reaction : undefined;
-  const sending = entry.kind === "message" && !message;
+  const failed = entry.kind === "message" ? entry.failed : undefined;
+  const sending = entry.kind === "message" && !message && !failed;
   const swipe = useSwipeToReply(message ? () => onReply(message) : null);
   const attachments = entry.kind === "message" ? (entry.attachments ?? []) : [];
   const hasFiles = attachments.length > 0;
@@ -669,7 +701,14 @@ function EntryView({
                     <MentionText>{entry.body}</MentionText>
                   ))}
                 {tail && hasFiles && !entry.body && !photosOnly && <div className="h-4" aria-hidden="true" />}
-                {tail && <Ticks sending={sending} seen={entry.kind === "message" && entry.seen} onPhoto={photosOnly} />}
+                {tail && (
+                  <Ticks
+                    sending={sending}
+                    seen={entry.kind === "message" && entry.seen}
+                    failed={failed}
+                    onPhoto={photosOnly}
+                  />
+                )}
               </>
             )}
           </BubbleContent>
@@ -702,7 +741,26 @@ function EntryView({
       {tibo && message && (message.receipts || message.confirm) && (
         <TurnActions message={message} onConfirm={onConfirm} />
       )}
-      {(latest || selected) && (
+      {tail && failed && (failed === "unsent" || offersRetry) && (
+        <p role="status" className="flex items-center gap-1 px-1 pt-0.5 text-[0.6875rem] text-destructive">
+          {failed === "unsent" ? "Not sent" : "Tibo didn't reply"}
+          {canRetry && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-1 rounded-full px-2 text-[0.6875rem] text-foreground [&_svg]:size-3"
+              onClick={() => {
+                if (failed === "unanswered") onRetry();
+                else if (entry.kind === "message" && entry.clientId) onResend(entry.clientId);
+              }}
+            >
+              <RotateCwIcon aria-hidden="true" />
+              Try again
+            </Button>
+          )}
+        </p>
+      )}
+      {(latest || selected) && failed !== "unsent" && (
         <p className="px-1 pt-0.5 text-[0.6875rem] text-muted-foreground">
           {entry.kind === "error" ? (
             "Not saved. Nothing was charged."
@@ -769,7 +827,12 @@ const heldIcon = ({ text, item }: TiboHeldItem): LucideIcon =>
         : PencilIcon;
 
 function ConfirmCard({ confirm, onConfirm }: { confirm: TiboConfirm; onConfirm: EntryActions["onConfirm"] }) {
+  const { connected, notice } = useTiboThread();
   const [answer, setAnswer] = React.useState<boolean | null>(null);
+  // An answer that failed, or was lost with the connection, can be given again.
+  React.useEffect(() => {
+    if (!connected || notice) setAnswer(null);
+  }, [connected, notice]);
   const items = confirm.items.map(heldItem);
   const choose = (approve: boolean) => {
     setAnswer(approve);
@@ -815,11 +878,11 @@ function ConfirmCard({ confirm, onConfirm }: { confirm: TiboConfirm; onConfirm: 
         })}
       </ul>
       <div className="mt-1.5 grid grid-cols-2 gap-2 border-t border-bubble-tibo-border bg-tibo-soft/40 p-2">
-        <Button variant="outline" disabled={answer !== null} onClick={() => choose(false)}>
+        <Button variant="outline" disabled={!connected || answer !== null} onClick={() => choose(false)}>
           {answer === false && <Spinner />}
           Cancel
         </Button>
-        <Button disabled={answer !== null} onClick={() => choose(true)}>
+        <Button disabled={!connected || answer !== null} onClick={() => choose(true)}>
           {answer === true && <Spinner />}
           Confirm
         </Button>
@@ -854,16 +917,28 @@ function ConfirmNotice({ confirm }: { confirm: TiboConfirm }) {
   );
 }
 
-function Ticks({ sending, seen, onPhoto = false }: { sending: boolean; seen: boolean; onPhoto?: boolean }) {
-  const Icon = sending ? ClockIcon : seen ? CheckCheckIcon : CheckIcon;
+function Ticks({
+  sending,
+  seen,
+  failed,
+  onPhoto = false,
+}: {
+  sending: boolean;
+  seen: boolean;
+  failed?: "unsent" | "unanswered";
+  onPhoto?: boolean;
+}) {
+  const Icon = failed ? CircleAlertIcon : sending ? ClockIcon : seen ? CheckCheckIcon : CheckIcon;
   return (
     <span
       role="img"
-      aria-label={sending ? "Sending" : seen ? "Seen" : "Sent"}
+      aria-label={
+        failed === "unsent" ? "Not sent" : failed ? "Not answered" : sending ? "Sending" : seen ? "Seen" : "Sent"
+      }
       className={cn(
         "pointer-events-none absolute right-2.5 bottom-1.5 inline-flex",
         onPhoto && "right-2.5 bottom-2.5 rounded-full bg-black/45 px-1 py-0.5",
-        seen ? "text-tick-seen" : onPhoto ? "text-white/85" : "text-bubble-me-foreground/60",
+        seen && !failed ? "text-tick-seen" : onPhoto ? "text-white/85" : "text-bubble-me-foreground/60",
       )}
     >
       <Icon className="size-3.5" />

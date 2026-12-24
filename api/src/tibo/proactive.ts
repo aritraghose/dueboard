@@ -28,6 +28,7 @@ export type AgentStateKey =
   | "proactive_alarms_migrated"
   | "last_seen_at"
   | "read_seq"
+  | "answered_seq"
   | "unread_synced";
 
 export interface CheckInRow {

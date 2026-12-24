@@ -218,6 +218,7 @@ export function connectDemoTibo(send: Send) {
         send({ type: "read" });
         return;
       case "confirm":
+      case "retry":
         return;
     }
   };

@@ -47,7 +47,11 @@ export type MessageMeta = {
   readonly relay?: TiboRelayCard;
   readonly attachments?: readonly TiboAttachment[];
   readonly flagged?: boolean;
+  readonly unanswered?: boolean;
 } & Record<string, unknown>;
+
+/** How far back a message sent again is recognised. */
+const RESEND_WINDOW = 200;
 
 type Row = {
   seq: number;
@@ -76,6 +80,7 @@ const toMessage = (row: Row): TiboMessage => {
     ...(meta.relay ? { relay: meta.relay } : {}),
     ...(Array.isArray(meta.attachments) && meta.attachments.length > 0 ? { attachments: meta.attachments } : {}),
     ...(meta.flagged === true ? { flagged: true } : {}),
+    ...(meta.unanswered === true ? { unanswered: true } : {}),
   };
 };
 
@@ -211,11 +216,33 @@ export class Thread {
     this.sql.exec(`DELETE FROM messages WHERE id = ?`, id);
   }
 
-  awaitingReply(): boolean {
-    const last = this.sql
-      .exec<{ role: TiboRole }>(`SELECT role FROM messages WHERE role != 'system_event' ORDER BY seq DESC LIMIT 1`)
+  /** A recent user message by the id its sender gave it. */
+  findSent(clientId: string): TiboMessage | null {
+    const row = this.sql
+      .exec<Row>(
+        `SELECT * FROM messages WHERE seq > ? AND role = 'user' AND json_extract(meta, '$.clientId') = ? LIMIT 1`,
+        this.lastSeq() - RESEND_WINDOW,
+        clientId,
+      )
       .toArray()[0];
-    return last?.role === "user";
+    return row ? toMessage(row) : null;
+  }
+
+  /** Marks the user messages after `afterSeq` as unanswered or not, and returns the ones that changed. */
+  setUnanswered(afterSeq: number, unanswered: boolean): TiboMessage[] {
+    return this.sql
+      .exec<Row>(
+        unanswered
+          ? `UPDATE messages SET meta = json_set(coalesce(meta, '{}'), '$.unanswered', json('true'))
+             WHERE role = 'user' AND seq > ? AND json_extract(coalesce(meta, '{}'), '$.unanswered') IS NULL
+             RETURNING *`
+          : `UPDATE messages SET meta = json_remove(meta, '$.unanswered')
+             WHERE role = 'user' AND seq > ? AND json_extract(coalesce(meta, '{}'), '$.unanswered') IS NOT NULL
+             RETURNING *`,
+        afterSeq,
+      )
+      .toArray()
+      .map(toMessage);
   }
 
   after(afterSeq: number, limit: number): (TiboMessage & { readonly seq: number })[] {

@@ -16,6 +16,8 @@ export interface TiboMessage {
   readonly attachments?: readonly TiboAttachment[];
   /** The safety check flagged it: its text and files never go back to the model. */
   readonly flagged?: boolean;
+  /** Tibo's reply to it failed or never started. The user can ask for it again. */
+  readonly unanswered?: boolean;
 }
 
 export type TiboAttachmentKind = "image" | "pdf" | "text" | "document" | "other";
@@ -106,7 +108,9 @@ export type TiboClientFrame =
   | { readonly type: "loadOlder"; readonly beforeId: string }
   | { readonly type: "react"; readonly messageId: string; readonly emoji: string | null }
   | { readonly type: "confirm"; readonly actionId: string; readonly approve: boolean }
-  | { readonly type: "read" };
+  | { readonly type: "read" }
+  /** Answer the messages still marked unanswered. */
+  | { readonly type: "retry" };
 
 export type TiboServerFrame =
   | {
@@ -128,7 +132,8 @@ export type TiboServerFrame =
   | { readonly type: "activity"; readonly activity: TiboActivity }
   | { readonly type: "usage"; readonly remaining: number; readonly limit: number }
   | { readonly type: "limitReached"; readonly limit: number }
-  | { readonly type: "error"; readonly message: string; readonly bubble?: string };
+  /** With a `clientId`, that message wasn't saved. */
+  | { readonly type: "error"; readonly message: string; readonly bubble?: string; readonly clientId?: string };
 
 export type TiboActivityKind =
   | "reply"

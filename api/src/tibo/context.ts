@@ -65,6 +65,18 @@ export const TRIM_STEP = 10;
 export const recentWindowStart = (lastSeq: number) =>
   Math.floor(Math.max(0, lastSeq - RECENT_WINDOW) / RECENT_STEP) * RECENT_STEP;
 
+/**
+ * Puts the user messages Tibo hasn't answered at the end. One sent while he was still replying has some
+ * of his bubbles after it, and would otherwise read as already answered.
+ */
+export const waitingLast = <T extends TiboMessage & { readonly seq: number }>(
+  recent: readonly T[],
+  answeredSeq: number,
+): T[] => {
+  const waiting = (message: T) => message.role === "user" && message.seq > answeredSeq;
+  return [...recent.filter((message) => !waiting(message)), ...recent.filter(waiting)];
+};
+
 export const formatNow = (now: Date, timeZone: string) =>
   new Intl.DateTimeFormat("en-US", {
     timeZone,
