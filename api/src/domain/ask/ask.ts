@@ -248,15 +248,16 @@ export const prepareAsk = Effect.fn("prepareAsk")(function* (username: string, v
     poolCap: row?.monthlyAnswerCap ?? ASK_MONTHLY_ANSWER_CAP_DEFAULT,
     visitorQuotaFits: visitorUserId !== null ? yield* canSpend(visitorUserId, ASK_UNITS_PER_ANSWER) : true,
   });
-  if (gate !== "ok" || !row) return { ok: false, gate: gate === "ok" ? "off" : gate } as AskPrepared;
+  if (gate !== "ok") return { ok: false, gate } as AskPrepared;
   const documents = yield* documentsOf(db, owner.id);
   return {
     ok: true,
     owner: {
       name: owner.name,
       username: owner.username,
-      instructions: row.instructions,
-      sharedContext: row.sharedContext,
+      // The owner can preview before saving any settings, so there may be no row yet.
+      instructions: row?.instructions ?? "",
+      sharedContext: row?.sharedContext ?? "",
       documents: documents.map((document) => ({ name: document.name, text: document.text })),
     },
   } as AskPrepared;
