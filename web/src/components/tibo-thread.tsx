@@ -736,7 +736,7 @@ function TurnActions({ message, onConfirm }: { message: TiboMessage; onConfirm: 
   const receipts = shownReceipts(message.receipts ?? []);
   if (receipts.length === 0 && confirm?.status !== "pending") return null;
   return (
-    <div className="flex w-full max-w-[min(85%,24rem)] flex-col gap-2 pt-1.5">
+    <div className="flex w-full max-w-sm flex-col gap-2 pt-1.5">
       {receipts.length > 0 && <TiboReceipts receipts={receipts} />}
       {confirm?.status === "pending" && <ConfirmCard confirm={confirm} onConfirm={onConfirm} />}
     </div>
