@@ -898,7 +898,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
   const relayTools = {
     relay_message: tool({
       description:
-        "Pass a message to another Dueboard user through their Tibo, when the user asks you to ask or tell someone something (\"ask @bea if she's up for dinner Sunday\"). `to` is their username, or a connection's name. Write `message` as the user would say it to them, using the user's own words: short, and only what they asked you to pass on. It's sent at once.",
+        "Ask or tell another Dueboard user something for the user, when the user asks you to ask or tell someone something (\"ask @bea if she's up for dinner Sunday\"). `to` is their username, or a connection's name. Write `message` the way the user would naturally say it to them: short, reworded if it reads better, but with exactly what they meant and nothing added. It's sent at once.",
       inputSchema: z.object({
         to: z.string().trim().min(1).max(100).describe("Their username (@bea), or a connection's name"),
         message: z

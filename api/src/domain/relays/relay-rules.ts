@@ -37,7 +37,7 @@ export const refusalMessage = (reason: RelayRefusal, username: string): string =
     case "connections_only":
       return `${who} only takes messages through Tibo from their connections.`;
     case "out_of_messages":
-      return "The user is out of AI messages this month, so their Tibo can't pass messages on until it resets.";
+      return "The user is out of AI messages this month, so Tibo can't pass messages on for them until it resets.";
     case "unavailable":
       return `${who} can't take messages through Tibo right now. Try again later.`;
   }

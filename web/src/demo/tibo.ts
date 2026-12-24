@@ -34,7 +34,7 @@ const REPLIES: readonly { readonly matches: RegExp; readonly reply: Reply }[] = 
     matches: /hannah/i,
     reply: {
       step: { kind: "relay", label: "Passing a message on" },
-      bubbles: () => [{ body: "Asked Hannah's Tibo. I'll tell you the moment she answers." }],
+      bubbles: () => [{ body: "On it, asking Hannah now. I'll tell you the moment she answers." }],
       later: {
         label: "Hannah answered",
         bubbles: [{ body: "Hannah says yes! Extra pad see ew, and spring rolls for Leo. 🥡" }],

@@ -44,21 +44,21 @@ Each tap counts as a check-in, and you can undo one. Habits keep a streak. You c
 
 ## Tibo
 
-Tibo is a friend who lives in the app: quirky, a little overconfident and funny, but it gets things done. If you seem to be having a really hard time, it drops the act and is direct and kind. It never swears. Tibo answers in short, chat-like messages. You can talk to it from the Tibo button on any page, or full screen in the **Inbox**. Both are the same conversation, kept in sync on all your devices.
+Tibo is a friend who lives in the app: quirky, a little overconfident and funny, but he gets things done. If you seem to be having a really hard time, he drops the act and is direct and kind. He never swears. Tibo answers in short, chat-like messages. You can talk to him from the Tibo button on any page, or full screen in the **Inbox**. Both are the same conversation, kept in sync on all your devices.
 
-**It works on your plan with you.** Ask in plain words and Tibo creates, updates and settles tasks; checks off, pauses and resumes habits; creates goals, moves their progress and links items to them; writes notes; runs focus sessions; and reads your Live and diary. Each change shows up in the chat as a card you can tap. Tibo asks before doing anything destructive or surprising, such as deleting something, stopping a running session or changing many things at once.
+**He works on your plan with you.** Ask in plain words and Tibo creates, updates and settles tasks; checks off, pauses and resumes habits; creates goals, moves their progress and links items to them; writes notes; runs focus sessions; and reads your Live and diary. Each change shows up in the chat as a card you can tap. Tibo asks before doing anything destructive or surprising, such as deleting something, stopping a running session or changing many things at once.
 
-**It remembers.** There's one conversation, kept forever. Tibo picks up lasting facts about you as you talk, keeps summaries by day, week, month and year, and can search everything you've ever said ("what did I say about the trip in March?"). You can read and delete its memories in Settings or in Tibo's side panel.
+**He remembers.** There's one conversation, kept forever. Tibo picks up lasting facts about you as you talk, keeps summaries by day, week, month and year, and can search everything you've ever said ("what did I say about the trip in March?"). You can read and delete his memories in Settings or in Tibo's side panel.
 
-**It checks in.** If you want, Tibo messages you first: a morning plan, a nudge when a deadline is close, and an evening habit check. You choose the morning and evening times, and you can turn off each kind. Ask it to remind you of something, and it sends the reminder at the time you set.
+**He checks in.** If you want, Tibo messages you first: a morning plan, a nudge when a deadline is close, and an evening habit check. You choose the morning and evening times, and you can turn off each kind. Ask him to remind you of something, and he sends the reminder at the time you set.
 
-**It passes notes.** Say "ask @bea if she's up for dinner Sunday" and Tibo sends your words to Bea's Tibo. Bea's Tibo asks her, and her answer comes back to you in your chat. Only your own words cross over, never anything else about you. In settings you choose who can send you notes: your connections, anyone, or no one.
+**He passes messages.** There's one Tibo, and he's a friend of everyone here. Say "ask @bea if she's up for dinner Sunday" and Tibo asks Bea in his chat with her, then tells you what she said. He may put it his own way, but he passes on only what you asked him to, never anything else about you. What you tell him in your chat stays between you two. Type `@` to pick someone from your connections. In settings you choose who can send you messages this way: your connections, anyone, or no one.
 
-**It reads your files and makes pictures.** Send it photos, PDFs, documents, text or code (up to 10 MB each, 4 per message) by tapping +, pasting, or dropping files into the chat. Tibo keeps the ones that say something lasting about you, such as a timetable or an offer letter, and skips memes and screenshots. It can also make a picture, or edit one you sent, up to 5 a day.
+**He reads your files and makes pictures.** Send him photos, PDFs, documents, text or code (up to 10 MB each, 4 per message) by tapping +, pasting, or dropping files into the chat. Tibo keeps the ones that say something lasting about you, such as a timetable or an offer letter, and skips memes and screenshots. He can also make a picture, or edit one you sent, up to 5 a day.
 
-**You choose its model family.** In Settings, pick the family behind Tibo's replies and check-ins: Gemini, Claude, GPT, Muse or Thinking Machines. For now only the Gemini Model Family (Gemini Helium) is open, and it's the default. Each family costs the same messages. Pictures come from Meta's Muse Image, and Tibo's background work runs on Gemini 3.5 Flash-Lite.
+**You choose his model family.** In Settings, pick the family behind Tibo's replies and check-ins: Gemini, Claude, GPT, Muse or Thinking Machines. For now only the Gemini Model Family (Gemini Helium) is open, and it's the default. Each family costs the same messages. Pictures come from Meta's Muse Image, and Tibo's background work runs on Gemini 3.5 Flash-Lite.
 
-**You can see what it's doing.** In the Inbox, Tibo's side panel shows what it's doing right now, the photos and files from your chat, its memories, and a full log of everything it did.
+**You can see what he's doing.** In the Inbox, Tibo's side panel shows what he's doing right now, the photos and files from your chat, his memories, and a full log of everything he did.
 
 ## Friends, sharing and privacy
 
@@ -89,7 +89,7 @@ Each account gets **150 AI messages a month**. A message is one reply from Tibo,
 - Sign in with Google, then choose a username: 4 to 15 letters, numbers or underscores. **Usernames can't be changed**, so profile links never break.
 - Choose a light, dark or system theme.
 - Install Dueboard as an app from your browser. It opens straight to Now.
-- Delete your account in Settings. Your data, your conversation with Tibo, its memories and your files are all removed.
+- Delete your account in Settings. Your data, your conversation with Tibo, his memories and your files are all removed.
 
 ## How it's built
 

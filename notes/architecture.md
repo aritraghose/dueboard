@@ -471,13 +471,19 @@ Live and diary; search the conversation; relay (§7.5).
   held actions as an app note after its turn. The agent sends `changed` with
   the reactivity keys, and the app invalidates those lists.
 
-### 7.5 Relays (Tibo ⇄ Tibo)
+### 7.5 Relays (Tibo between two people)
 
-Relays read like friends passing a note, all in chat, with **no cards and no
+**There is one Tibo** (the user's call, 2026-12-25): the mutual friend of everyone
+on Dueboard. Nothing the user or the model reads may say "your Tibo" or "Bea's
+Tibo" (tested in `tibo/relays.test.ts`). In code each person still has their own
+`TiboAgent` DO with its own thread and memory, so what one person tells Tibo is
+never in reach of another's chat. Below, "A's agent" means A's DO.
+
+Relays read like a friend talking to both people, all in chat, with **no cards and no
 confirm step** (the user's call, step 21): A says "ask @bea if she's up for
-dinner Sunday", A's Tibo says it'll ask, B's Tibo says "Hey, @ar1tra is asking
-you out for dinner Sunday. What should I say?", B answers in chat, and A's
-Tibo tells A.
+dinner Sunday", Tibo says he'll ask, then says to B "Hey, @ar1tra is asking
+you out for dinner Sunday. What should I say?", B answers in chat, and Tibo
+tells A.
 
 1. A's agent calls `relay_message(to, message)` (`to` is a username, or a
    connection's name). The agent checks the message says **only what
@@ -494,7 +500,7 @@ Tibo tells A.
    `<relayed_message from="@a">…</relayed_message>` (escaped), marks it
    `delivered`, and schedules the **delivery turn**.
 3. B's delivery turn: persona, "right now", a relay section and the last 12
-   messages; **no tools, no snapshot, no memories**. B's Tibo asks B what to
+   messages; **no tools, no snapshot, no memories**. Tibo asks B what to
    say back.
 4. B answers in an ordinary turn: `answer_relay(relayId, answer)` (or
    `decline_relay`) runs at once, then B's agent calls A's agent, which adds
@@ -547,7 +553,7 @@ side can't pay, delivery waits, and an outcome becomes a fixed line, uncharged.
 the relay section of `TiboAgent.ts`; tools `relay_message`, `answer_relay`,
 `decline_relay`, `list_relays`; DomainWorker `relay*` methods; the cron's
 `syncRelays`. Dev only: `dev/relays`, `dev/relay-expire?id=`, and `dev/peer`
-(drives a second test account's Tibo: `do=say`, `do=confirm`, `GET`).
+(drives a second test account's agent: `do=say`, `do=confirm`, `GET`).
 
 ### 7.6 Ask agent (`/@username/ask`)
 

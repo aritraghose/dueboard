@@ -77,7 +77,7 @@ describe("lifecycle", () => {
     expect(syncAfter("delivered", "declined")).toEqual({ senderSynced: false, recipientSynced: true });
   });
 
-  test("an expiry is owed to the sender, and to the recipient only if their Tibo showed it", () => {
+  test("an expiry is owed to the sender, and to the recipient only if Tibo had shown it to them", () => {
     expect(syncAfter("delivered", "expired")).toEqual({ senderSynced: false, recipientSynced: false });
     expect(syncAfter("pending", "expired")).toEqual({ senderSynced: false, recipientSynced: true });
   });

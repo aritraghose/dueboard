@@ -434,7 +434,7 @@ function Tibo() {
         <Row
           id="relay-policy"
           title="Tibo Message Relay"
-          description="Who can ask their Tibo to pass you a message. Your Tibo tells you in chat and passes back only what you tell it to answer. Each message and its answer use half a message from each of you. Blocking someone blocks the relay with them."
+          description="Who can ask Tibo to pass you a message. He tells you in chat and passes back only what you tell him to answer. Each message and its answer use half a message from each of you. Blocking someone blocks the relay with them."
         >
           <Choice
             labelledBy="relay-policy"
@@ -645,7 +645,7 @@ function TiboMemories() {
           Tibo's Memory of You
         </h2>
         <p className="text-sm text-muted-foreground">
-          Things Tibo picked up from your chats. Edit anything that's off, or delete what you'd rather it forgot.
+          Things Tibo picked up from your chats. Edit anything that's off, or delete what you'd rather he forgot.
         </p>
       </div>
       <TiboMemoryList labelledBy="tibo-memories" />

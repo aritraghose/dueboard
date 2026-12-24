@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { RelayJson } from "../domain-client.ts";
 import { toModelMessages } from "./context.ts";
+import { PERSONA } from "./persona.ts";
 import {
   cardOf,
+  deliveryFallback,
   deliverySection,
   escapeRelayed,
   outcomeEventBody,
+  outcomeFallback,
   outcomeSection,
   ownWords,
   receivedEventBody,
@@ -195,6 +198,38 @@ describe("ownWords: only the user's own words go to another person", () => {
     expect(ownWords("Dinner sounds great, see you at 7", "dinner at 7 is great").ok).toBe(true);
     expect(ownWords("I'm allergic to peanuts and live in Somerville", "sure, tell him").ok).toBe(false);
   });
+});
+
+describe("the fixed lines, for when the model can't write one", () => {
+  const out = (overrides: Partial<RelayJson>) =>
+    outcomeFallback(
+      relay({ direction: "out", person: { userId: "u-bea", username: "bea", name: "Bea" }, ...overrides }),
+    );
+
+  test("read like a mutual friend talking", () => {
+    expect(deliveryFallback(relay())).toBe(
+      "Hey, @alex wanted me to ask you “Up for dinner on Sunday?” What should I say?",
+    );
+    expect(deliveryFallback(relay({ message: "Dinner's at 8" }))).toBe(
+      "Hey, @alex wanted me to tell you that “Dinner's at 8”. Want me to say anything back?",
+    );
+    expect(out({ status: "answered", answer: "Yes, 7pm works" })).toBe("I talked to @bea, who said “Yes, 7pm works”.");
+    expect(out({ status: "declined" })).toBe("I asked @bea, but didn't get an answer on this one.");
+  });
+});
+
+test("nothing Tibo reads or says gives anyone a Tibo of their own", () => {
+  const answered = relay({ direction: "out", status: "answered", answer: "Yes" });
+  const texts = [
+    PERSONA,
+    receivedEventBody(relay()),
+    deliverySection(relay()).body,
+    outcomeSection(answered).body,
+    outcomeEventBody(answered),
+    deliveryFallback(relay()),
+    outcomeFallback(answered),
+  ];
+  for (const text of texts) expect(text).not.toMatch(/\b(?:their|your|his|her|own|other)\s(?:own\s)?Tibo\b/i);
 });
 
 describe("cards", () => {
