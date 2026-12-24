@@ -34,7 +34,7 @@ export const Route = createFileRoute("/@{$username}_/ask")({
     return {
       meta: seo({
         title: `Ask @${username} · Dueboard`,
-        description: `Ask @${username} a question. Tibo answers for them from what they chose to share.`,
+        description: `Ask @${username} a question. Tometo answers for them from what they chose to share.`,
         path,
         noindex: true,
       }),

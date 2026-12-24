@@ -778,7 +778,7 @@ function AskPageSettings() {
           title="Ask page"
           description={
             <>
-              When it's on, anyone can ask an AI about you at{" "}
+              When it's on, anyone can ask Tometo about you at{" "}
               <Link
                 to="/@{$username}/ask"
                 params={{ username: user.username }}
@@ -787,7 +787,8 @@ function AskPageSettings() {
                 /@{user.username}/ask
                 <ExternalLink aria-hidden="true" className="size-3" />
               </Link>
-              . It answers only from what you write below. You can preview it while it's off.
+              . Tometo is your spokesperson: she answers only from what you give her below. You can preview the page
+              while it's off.
             </>
           }
         >
@@ -817,7 +818,7 @@ function AskPageSettings() {
 
 type AskSave = (patch: AskSettingsPatch, what: string) => Promise<Exit.Exit<unknown, unknown>>;
 
-const WRITING = "what your Ask page knows";
+const WRITING = "what Tometo knows";
 
 function AskWriting({ settings, saving, save }: { settings: AskSettings; saving: string | null; save: AskSave }) {
   const [instructions, setInstructions] = useState(settings.instructions);
@@ -828,16 +829,16 @@ function AskWriting({ settings, saving, save }: { settings: AskSettings; saving:
   return (
     <Panel>
       <div className="flex flex-col gap-0.5 py-4">
-        <h2 className="font-medium">What your Ask page knows</h2>
+        <h2 className="font-medium">What Tometo knows</h2>
         <p className="text-sm text-muted-foreground">
-          Only what you write here is used. It can't see your tasks, habits, goals, notes, sessions, chats with Tibo or
-          anything Tibo remembers. When something isn't covered, it says it doesn't know and points people to you.
+          Only what you write here is used. She can't see your tasks, habits, goals, notes, sessions, chats with Tibo or
+          anything Tibo remembers. When something isn't covered, she says she doesn't know and points people to you.
         </p>
       </div>
       <AskField
         id="ask-instructions"
         title="Instructions"
-        hint="How it should answer: the tone, what to point people to, and what not to discuss."
+        hint="How she should answer: the tone, what to point people to, and what not to discuss."
         placeholder="Be friendly and brief. For work requests, point people to my email. Don't discuss pricing."
         value={instructions}
         onChange={setInstructions}
@@ -845,8 +846,8 @@ function AskWriting({ settings, saving, save }: { settings: AskSettings; saving:
       />
       <AskField
         id="ask-context"
-        title="What it can share"
-        hint="The facts it answers from: what you do, what you're open to, when you're around, how to reach you."
+        title="What she can share"
+        hint="The facts she answers from: what you do, what you're open to, when you're around, how to reach you."
         placeholder="I'm a product designer in Lisbon. Open to freelance work from March. Best reached at hello@example.com."
         value={context}
         onChange={setContext}
@@ -961,7 +962,7 @@ function AskFiles({ settings }: { settings: AskSettings }) {
     setSaving(false);
     if (Exit.isFailure(exit)) return void toast.error(failureMessage(exit, "Couldn't save that file."));
     setReview(null);
-    toast.success("Your Ask page can answer from it now.");
+    toast.success("Tometo can answer from it now.");
   };
 
   const drop = async (id: string) => {
@@ -980,8 +981,8 @@ function AskFiles({ settings }: { settings: AskSettings }) {
             Files
           </h3>
           <p className="text-sm text-muted-foreground">
-            Add a PDF, like your CV, and your page answers from its text too. Anything in it can be shared with
-            visitors, so you'll review the text first and can remove what you'd rather keep private.
+            Add a PDF, like your CV, and Tometo answers from its text too. Anything in it can be shared with visitors,
+            so you'll review the text first and can remove what you'd rather keep private.
           </p>
         </div>
         <input
@@ -1154,7 +1155,7 @@ function AskQuestions() {
           Recent questions
         </h2>
         <p className="text-sm text-muted-foreground">
-          What people asked and what your page answered, kept for {ASK_QUESTION_RETENTION_DAYS} days. If it said it
+          What people asked and what Tometo answered, kept for {ASK_QUESTION_RETENTION_DAYS} days. If she said she
           didn't know, add the answer above.
         </p>
       </div>

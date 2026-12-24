@@ -12,7 +12,7 @@ import { Page, PageEmpty } from "@/components/page";
 import { PersonAvatar } from "@/components/person-avatar";
 import { ProfileFeed } from "@/components/profile-feed";
 import { PublicFrame } from "@/components/public-frame";
-import { TiboMark } from "@/components/tibo-mark";
+import { TometoMark } from "@/components/tometo-mark";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -258,8 +258,8 @@ function ProfileCard({ profile, signedIn }: { profile: Profile; signedIn: boolea
             {profile.askEnabled && (
               <Button asChild variant="outline">
                 <Link to="/@{$username}/ask" params={{ username: person.username }}>
-                  <TiboMark className="size-4" />
-                  Ask Tibo
+                  <TometoMark className="size-4" />
+                  Ask Tometo
                 </Link>
               </Button>
             )}

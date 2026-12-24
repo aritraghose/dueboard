@@ -1,16 +1,8 @@
-import {
-  ArrowLeftRightIcon,
-  BookOpenIcon,
-  ListChecksIcon,
-  type LucideIcon,
-  MessageCircleQuestionIcon,
-  RadioIcon,
-  TimerIcon,
-  UserRoundIcon,
-} from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowLeftRightIcon, BookOpenIcon, ListChecksIcon, RadioIcon, TimerIcon, UserRoundIcon } from "lucide-react";
+import { type ComponentType, useEffect, useRef, useState } from "react";
 import { DemoControls, DemoFrame, useDemo } from "@/components/landing/demo-player";
 import { TiboMark } from "@/components/tibo-mark";
+import { TometoMark } from "@/components/tometo-mark";
 import type { DemoScene } from "@/lib/demo";
 import { cn } from "@/lib/utils";
 
@@ -18,8 +10,8 @@ interface Feature {
   readonly id: DemoScene;
   readonly title: string;
   readonly summary: string;
-  /** Tibo's own features wear Tibo's face. */
-  readonly icon: LucideIcon | null;
+  /** A character's own feature wears their face. */
+  readonly icon: ComponentType<{ className?: string }>;
 }
 
 const FEATURES: readonly Feature[] = [
@@ -39,7 +31,7 @@ const FEATURES: readonly Feature[] = [
     id: "tibo",
     title: "Tibo on your board",
     summary: "Ask Tibo to settle a task, move a goal or literally anything on your behalf across the app.",
-    icon: null,
+    icon: TiboMark,
   },
   {
     id: "relays",
@@ -50,8 +42,8 @@ const FEATURES: readonly Feature[] = [
   {
     id: "ask",
     title: "Ask page",
-    summary: "Let Tibo become your spokesperson. Tibo will only reply based on the context you set.",
-    icon: MessageCircleQuestionIcon,
+    summary: "Let Tometo become your spokesperson. She will only reply based on the context you set.",
+    icon: TometoMark,
   },
   {
     id: "notes-sessions",
@@ -74,10 +66,6 @@ const FEATURES: readonly Feature[] = [
     icon: UserRoundIcon,
   },
 ];
-
-function FeatureIcon({ icon: Icon, className }: { icon: LucideIcon | null; className?: string }) {
-  return Icon ? <Icon aria-hidden="true" className={className} /> : <TiboMark className={className} />;
-}
 
 function Progress({ value }: { value: number }) {
   return (
@@ -121,7 +109,7 @@ export function FeatureShowcase() {
       <div className="mt-6 grid gap-4 lg:mt-8 lg:grid-cols-[17.5rem_minmax(0,1fr)] lg:gap-8">
         <div className="flex min-w-0 flex-col gap-3 lg:hidden">
           <ul ref={strip} className="relative -mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
-            {FEATURES.map(({ id, title, icon }, item) => (
+            {FEATURES.map(({ id, title, icon: Icon }, item) => (
               <li key={id} className="shrink-0">
                 <button
                   type="button"
@@ -134,7 +122,7 @@ export function FeatureShowcase() {
                       : "bg-card/80 text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  <FeatureIcon icon={icon} className="size-4 shrink-0" />
+                  <Icon className="size-4 shrink-0" />
                   {title}
                 </button>
               </li>
@@ -145,7 +133,7 @@ export function FeatureShowcase() {
         </div>
 
         <ul className="hidden flex-col gap-0.5 lg:flex">
-          {FEATURES.map(({ id, title, summary, icon }, item) => (
+          {FEATURES.map(({ id, title, summary, icon: Icon }, item) => (
             <li key={id}>
               <button
                 type="button"
@@ -157,10 +145,7 @@ export function FeatureShowcase() {
                 )}
               >
                 <span className="flex items-center gap-2.5 font-medium">
-                  <FeatureIcon
-                    icon={icon}
-                    className={cn("size-4.5 shrink-0", item === index && icon && "text-primary")}
-                  />
+                  <Icon className={cn("size-4.5 shrink-0", item === index && "text-primary")} />
                   {title}
                 </span>
                 {item === index && (

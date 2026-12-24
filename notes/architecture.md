@@ -268,7 +268,7 @@ If it gets slow later, add a materialized per-user inbox.
 | `/leaderboard` | `_app` | Points ranking: `?scope=public` (default Connections), `?period=all|month|today` (default This week). In the desktop sidebar after Discover. |
 | `/connections` | `_app` | The user's connections, with Remove and Block. Opened from their own profile's connections count. |
 | `/@username` | public-readable | Tabs `?tab=` Overview (default: counts and the graph), Tasks, Habits, Goals, Diary, Sessions. `routes/@{$username}.tsx` (literal `@` prefix + param), outside `_app`'s guard; signed-in viewers get the app chrome (`AppShell`). Profile card, contribution graph, diary filtered for the viewer. Logged-out visitors can view it. |
-| `/@username/ask` | public-readable | Q&A with the user's Ask agent, only if they enabled it (the owner can always preview). `routes/@{$username}_.ask.tsx` (the `_` keeps it out of the profile's layout). Laid out like `/inbox`: Tibo floating at the top "Answers for @username", a profile button and (signed in) the bell. |
+| `/@username/ask` | public-readable | Q&A with the user's Ask agent, only if they enabled it (the owner can always preview). `routes/@{$username}_.ask.tsx` (the `_` keeps it out of the profile's layout). Laid out like `/inbox`: Tometo floating at the top "Answers for @username", a profile button and (signed in) the bell. |
 
 - The **Tibo button** sits at the top right of every `_app` page and opens a side panel with the same thread as `/inbox`.
 - Usernames **cannot be changed**, so `/@username` links never break.
@@ -541,7 +541,7 @@ the relay section of `TiboAgent.ts`; tools `relay_message`, `answer_relay`,
 
 ### 7.6 Ask agent (`/@username/ask`)
 
-- A **separate** `AskAgent` (`api/src/ask/`), never `TiboAgent` with a stricter prompt. The page shows it as Tibo "answering for @username" (step 22, the user's call), but it has none of Tibo's persona, thread, memories or tools.
+- A **separate** `AskAgent` (`api/src/ask/`), never `TiboAgent` with a stricter prompt. The page shows it as **Tometo**, "answering for @username" (the user's call, 2026-12-24; it was Tibo before), with her own persona (§7.7) and none of Tibo's persona, thread, memories or tools.
 - **Walled off in code.** The exported class (`AskAgent` in `api/src/agent.ts`) narrows the Worker's env before the agent's constructor runs (`askEnv`, `api/src/ask-env.ts`): the agent gets only `AI`, `AI_GATEWAY_ID`, its rate limit, Turnstile's keys and `ASK`, a frozen pair of functions over the DomainWorker (`askPort` in `domain-client.ts`). No `DOMAIN` binding, no Tibo agents, no memory index. `ask/walls.test.ts` fails if a module in `ask/` imports from `tibo/`, the domain services or `cloudflare:workers`, or names those bindings, and checks the env's keys.
 - **The two domain calls** (`domain/ask/ask.ts`, through `DomainWorker.askPrepare`/`askRecord`): `prepareAsk(username, visitorUserId)` gates the question and returns only the owner's display name, username, `instructions` and `shared_context`; `recordAsk` charges, counts and logs one answer in one transaction.
 - **One DO per (owner, visitor)**, named `<username>~u.<user id>` (signed in and onboarded) or `<username>~v.<uuid>` (an HttpOnly `__Host-dueboard-ask` cookie, 30 days). The website's proxy computes the name; the client never sends one. HTTP only: `GET …/thread`, `POST …/ask` (`ask/protocol.ts`, `@dueboard/api/ask`).
@@ -560,6 +560,13 @@ the relay section of `TiboAgent.ts`; tools `relay_message`, `answer_relay`,
 - It drops the act and is direct and kind if the user seems to be in real distress.
 - It replies in short, chat-like bubbles, through a `send_message` tool called once per bubble or a delimiter that the server splits.
 - The UI shows a typing indicator while Tibo works and between bubbles, with delays based on bubble length.
+
+**Tometo** (the Ask page only; `ask/prompt.ts`):
+
+- A young woman: warm, very understanding, fun and extremely capable. Steadier than Tibo, not unhinged.
+- She always has the owner's back and is protective of them: she speaks of them with respect and turns away prying kindly.
+- Her personality never adds facts, and the owner's own instructions on tone win.
+- Her avatar is `components/tometo-mark.tsx`; both characters share `components/character-mark.tsx`.
 
 ### 7.8 Proactivity
 

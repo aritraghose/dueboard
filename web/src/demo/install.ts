@@ -59,7 +59,7 @@ function isolateStorage() {
 const ASK_ANSWERS: readonly { readonly matches: RegExp; readonly answer: string }[] = [
   {
     matches: /build|work|do for/i,
-    answer: "Rhys builds developer tools, and is getting **v2** ready to ship this month.",
+    answer: "Rhys builds developer tools, and **v2** ships this month. I've been dying for someone to ask.",
   },
   { matches: /session|focus|today|now/i, answer: "Rhys spent 25 minutes on webhook retries earlier today." },
 ];

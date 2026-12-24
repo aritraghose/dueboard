@@ -21,6 +21,7 @@ describe("usernameProblem", () => {
 
   test("keeps the app's own names and staff-sounding ones", () => {
     expect(usernameProblem("Tibo")).toBe("tibo");
+    expect(usernameProblem("Tometo")).toBe("tometo");
     expect(usernameProblem("tibo_fan")).toBeNull();
     expect(usernameProblem("DueboardHQ")).toBe("reserved");
     expect(usernameProblem("the_admin")).toBe("reserved");

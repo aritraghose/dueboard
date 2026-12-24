@@ -1,8 +1,7 @@
-import { useId } from "react";
-import { cn } from "@/lib/utils";
+import { CharacterMark, type CharacterMarkProps, type Sprite } from "@/components/character-mark";
 
 /* Tibo, the astronaut boy: a 16x16 pixel sprite, one path per color. */
-const SPRITE: readonly { color: string; d: string; idle?: string }[] = [
+const SPRITE: Sprite = [
   {
     color: "var(--tibo-outline)",
     d: "M5 0h6v1h-6zM3 1h2v1h-2zM11 1h2v1h-2zM2 2h1v1h-1zM13 2h1v1h-1zM1 3h1v1h-1zM14 3h1v1h-1zM1 4h1v1h-1zM14 4h1v1h-1zM0 5h1v1h-1zM15 5h1v1h-1zM0 6h1v1h-1zM15 6h1v1h-1zM0 7h1v1h-1zM15 7h1v1h-1zM0 8h1v1h-1zM15 8h1v1h-1zM1 9h1v1h-1zM14 9h1v1h-1zM1 10h1v1h-1zM14 10h1v1h-1zM1 11h2v1h-2zM13 11h2v1h-2zM0 12h1v1h-1zM15 12h1v1h-1zM0 13h1v1h-1zM15 13h1v1h-1zM1 14h2v1h-2zM5 14h6v1h-6zM13 14h2v1h-2zM3 15h2v1h-2zM11 15h2v1h-2z",
@@ -73,74 +72,6 @@ const SPRITE: readonly { color: string; d: string; idle?: string }[] = [
   },
 ];
 
-/* His thought bubble, on the same pixel grid, just outside the disc. */
-const THOUGHT = {
-  cloud: "M20 -5h7v1h-7zM19 -4h9v1h-9zM19 -3h9v1h-9zM19 -2h9v1h-9zM20 -1h7v1h-7z",
-  cloudOutline:
-    "M20 -6h3v1h-3zM24 -6h3v1h-3zM19 -5h1v1h-1zM23 -5h1v1h-1zM27 -5h1v1h-1zM18 -4h1v1h-1zM28 -4h1v1h-1zM18 -3h1v1h-1zM28 -3h1v1h-1zM18 -2h1v1h-1zM28 -2h1v1h-1zM19 -1h1v1h-1zM23 -1h1v1h-1zM27 -1h1v1h-1zM20 0h3v1h-3zM24 0h3v1h-3z",
-  puffOutline: "M17 -1h1v3h-1zM16 0h3v1h-3zM15 2h1v1h-1z",
-  puff: "M17 0h1v1h-1z",
-};
-
-function Thought() {
-  const outline = { fill: "var(--tibo-outline)" };
-  const paper = { fill: "var(--tibo-thought)" };
-  return (
-    <g shapeRendering="crispEdges">
-      <path d={THOUGHT.puffOutline} style={outline} />
-      <path d={THOUGHT.puff} style={paper} />
-      <g className="animate-tibo-thought">
-        <path d={THOUGHT.cloud} style={paper} />
-        <path d={THOUGHT.cloudOutline} style={outline} />
-        {[21, 23, 25].map((x, dot) => (
-          <rect
-            key={x}
-            x={x}
-            y={-3}
-            width={1}
-            height={1}
-            style={{ ...outline, animationDelay: `${dot * 200}ms` }}
-            className="animate-tibo-thought-dot"
-          />
-        ))}
-      </g>
-    </g>
-  );
-}
-
-/** `idle` keeps Tibo bobbing and blinking. `thinking` puts a thought bubble beside his head while he works on a reply. */
-export function TiboMark({
-  className,
-  idle = true,
-  thinking = false,
-  thoughtSide = "right",
-}: {
-  className?: string;
-  idle?: boolean;
-  thinking?: boolean;
-  thoughtSide?: "left" | "right";
-}) {
-  const clip = useId();
-  return (
-    <svg viewBox="0 0 18 18" aria-hidden="true" className={cn("size-5 shrink-0 overflow-visible", className)}>
-      <clipPath id={clip}>
-        <circle cx="9" cy="9" r="9" />
-      </clipPath>
-      <circle cx="9" cy="9" r="9" className="fill-tibo-disc" />
-      <g clipPath={`url(#${clip})`} shapeRendering="crispEdges">
-        <g className={cn(idle && "animate-tibo-bob")}>
-          <g transform="translate(1 1)">
-            {SPRITE.map((part, index) => (
-              <path key={index} d={part.d} style={{ fill: part.color }} className={idle ? part.idle : undefined} />
-            ))}
-          </g>
-        </g>
-      </g>
-      {thinking && (
-        <g transform={thoughtSide === "left" ? "translate(18 0) scale(-1 1)" : undefined}>
-          <Thought />
-        </g>
-      )}
-    </svg>
-  );
+export function TiboMark(props: CharacterMarkProps) {
+  return <CharacterMark sprite={SPRITE} disc="var(--tibo-disc)" outline="var(--tibo-outline)" {...props} />;
 }

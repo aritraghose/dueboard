@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { SendIcon, UserRoundIcon } from "lucide-react";
 import * as React from "react";
 import { Markdown } from "@/components/markdown";
-import { TiboMark } from "@/components/tibo-mark";
+import { TometoMark } from "@/components/tometo-mark";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -116,7 +116,7 @@ export function AskThread({
               ? page.enabled
                 ? "Your Ask page, as visitors see it. Your test questions use your own requests."
                 : "Your Ask page is off, so only you can see it. Your test questions use your own requests."
-              : `Tibo is an AI answering for ${firstName(person)} from what they shared. It can be wrong. ${firstName(person)} can read your questions.${signedIn ? " Each answer uses one of your requests." : ""}`}
+              : `Tometo is an AI answering for ${firstName(person)} from what they shared. It can be wrong. ${firstName(person)} can read your questions.${signedIn ? " Each answer uses one of your requests." : ""}`}
           </p>
         </div>
       </MessageScrollerProvider>
@@ -142,10 +142,10 @@ function AskHeader({ person, typing, headerEnd }: { person: Person; typing: bool
     <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3">
       <div className="flex flex-col items-center">
         <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-          <TiboMark thinking={typing} className="size-11" />
+          <TometoMark thinking={typing} className="size-11" />
         </div>
         <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">
-          <h2 className="text-[0.9375rem] leading-snug font-semibold">Tibo</h2>
+          <h2 className="text-[0.9375rem] leading-snug font-semibold">Tometo</h2>
           <p aria-live="polite" className="-mt-0.5 pb-0.5 text-[0.6875rem] leading-tight text-muted-foreground">
             {typing ? "typing…" : `Answers for @${person.username}`}
           </p>
@@ -188,11 +188,11 @@ function AskEmpty({ person }: { person: Person }) {
     <Empty className="h-full pt-24">
       <EmptyHeader>
         <EmptyMedia>
-          <TiboMark className="size-12" />
+          <TometoMark className="size-12" />
         </EmptyMedia>
         <EmptyTitle>Ask me about {name}</EmptyTitle>
         <EmptyDescription>
-          I'm Tibo, an AI answering for @{person.username}. I only know what {name} wrote for me, so if they didn't
+          I'm Tometo, an AI answering for @{person.username}. I only know what {name} wrote for me, so if they didn't
           cover something, I'll say so.
         </EmptyDescription>
       </EmptyHeader>
@@ -242,7 +242,7 @@ function Answer({ text }: { text: string }) {
   return (
     <Message align="start" className="items-end">
       <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-        <TiboMark className="size-7" />
+        <TometoMark className="size-7" />
       </MessageAvatar>
       <MessageContent className="pr-8">
         <Bubble align="start" variant="outline" className="max-w-[min(85%,32rem)]">
@@ -257,7 +257,7 @@ function Answer({ text }: { text: string }) {
 
 function TypingBubble() {
   return (
-    <div role="status" aria-label="Tibo is typing" className="flex pl-9">
+    <div role="status" aria-label="Tometo is typing" className="flex pl-9">
       <div className="flex h-8 items-center gap-1 rounded-full border border-bubble-tibo-border bg-bubble-tibo px-3">
         {[0, 1, 2].map((dot) => (
           <span
