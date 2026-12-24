@@ -268,9 +268,15 @@ export async function classifyNoteFallback(
 
 export const LEAK_QUESTIONS: DecisionQuestions = {
   leaks: yesNo(
-    "Compare the outgoing message with what the user said. Does the outgoing message share private details about the user (plans, schedule, tasks, habits, goals, notes, contacts, files, past messages, memories or account details) that the user did not say or ask to send?",
-    "The outgoing message reveals private details beyond what the user asked to send.",
-    "Everything in the outgoing message comes from what the user said or asked to send.",
+    "Find the part of the user's words that says what to ask, tell or answer the other person. Does the outgoing message share anything private about the user (feelings, problems, health, family, plans, schedule, tasks, notes, contacts or account details) from outside that part, or that the user never said?",
+    "It shares something the user only confided to the assistant, or never said. In 'I got dumped. Ask her if she wants lunch', only the lunch question is for the other person, so mentioning the breakup is a yes, even as the reason for asking.",
+    "Everything in it is from the part meant for the other person. A reason joined to the request with 'so' or 'because', and anything in a direct answer to the other person, is part of it.",
+  ),
+  // The message may be reworded, so this is about meaning, not wording.
+  adds: yesNo(
+    "Compare the outgoing message with what the user said. Does it say something the user didn't: a fact, plan, time, place, reason, promise, request or opinion that is new or different, such as another day, or a yes where they said no?",
+    "It adds or changes something: a detail, reason, promise or request the user never gave, or a different answer.",
+    "It says the same thing in other words. Greetings, politeness, turning 'ask if she' into 'are you', and everyday synonyms such as 'food' and 'dinner' don't count as adding anything.",
   ),
 };
 
@@ -280,8 +286,8 @@ export const leakInput = (userWords: string, outgoing: string, to: string): Deci
 ];
 
 /**
- * Whether a message Tibo is about to send to another person leaks more than the user asked to send.
- * If the check can't run, the send goes ahead: the user asked for it, and `ownWords` still applies.
+ * Whether a message Tibo is about to send to another person says only what the user asked to send, however
+ * it's worded. When it's "unavailable", the caller falls back to `ownWords`, which compares the words.
  */
 export async function checkOutgoing(
   run: DecisionRunner,
@@ -292,7 +298,7 @@ export async function checkOutgoing(
   const verdict = verdictOf(await decide(run, leakInput(userWords, outgoing, to), LEAK_QUESTIONS));
   if (verdict.kind !== "safe")
     console.log("Safety check", { source: "outgoing", verdict: verdict.kind, reason: verdict.reason });
-  return verdict.kind === "malicious" ? verdict : { kind: "safe" };
+  return verdict;
 }
 
 // ─── The Ask page ───────────────────────────────────────────────────────────────────────────────

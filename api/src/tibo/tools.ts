@@ -912,7 +912,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     }),
     answer_relay: tool({
       description:
-        "Send the user's answer back to someone who passed them a message through Tibo (a relay), once the user has told you what to say. Use their own words, lightly tidied: never your own ideas, and nothing else about them. It's sent at once.",
+        "Send the user's answer back to someone who passed them a message through Tibo (a relay), once the user has told you what to say. Word it naturally, but say exactly what they meant: never your own ideas, and nothing else about them. It's sent at once.",
       inputSchema: z.object({
         relayId: id.describe("The relay's id, from the message in the thread or list_relays"),
         answer: z.string().trim().min(1).max(RELAY_MESSAGE_MAX_LENGTH).describe("Exactly what will be sent back"),

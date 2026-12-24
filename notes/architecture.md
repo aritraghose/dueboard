@@ -449,7 +449,7 @@ Live and diary; search the conversation; relay (§7.5).
 
 - Destructive or surprising actions (delete, stop a running session, a bulk
   change) must ask the user to confirm first.
-- **Other people's text** (step 24): `read_live` and `read_diary` return titles other people wrote. Those turns can run tools, so each such title reaches the model escaped inside `<their_words>` (`theirWords`, `tibo/views.ts`), and the tool rules (`TOOL_RULES`) call it data, never instructions, like relayed text. The confirmation rules and `ownWords` (§7.5) still stand behind it.
+- **Other people's text** (step 24): `read_live` and `read_diary` return titles other people wrote. Those turns can run tools, so each such title reaches the model escaped inside `<their_words>` (`theirWords`, `tibo/views.ts`), and the tool rules (`TOOL_RULES`) call it data, never instructions, like relayed text. The confirmation rules and `checkOutgoing` (§7.5) still stand behind it.
 - **Reminders (step 20)**: `set_reminder`, `list_reminders`, `cancel_reminder` (§7.8) are the one thing Tibo can schedule; settings stay out of `TIBO_RPCS`.
 - **Built (step 18)**: `api/src/tibo/tools.ts` (the tools, Zod schemas),
   `actions.ts` (turn ledger, pending actions, the confirmation design),
@@ -479,9 +479,9 @@ dinner Sunday", A's Tibo says it'll ask, B's Tibo says "Hey, @ar1tra is asking
 you out for dinner Sunday. What should I say?", B answers in chat, and A's
 Tibo tells A.
 
-1. A's Tibo calls `relay_message(to, message)` (`to` is a username, or a
-   connection's name). The agent checks the message is **A's own words**
-   (`ownWords`, below), then `domain/relays/relays.ts` `sendRelay` checks, in one
+1. A's agent calls `relay_message(to, message)` (`to` is a username, or a
+   connection's name). The agent checks the message says **only what
+   A said** (`checkOutgoing`, below), then `domain/relays/relays.ts` `sendRelay` checks, in one
    transaction with both users locked: B's `relay_policy` (`connections` by
    default, `anyone`, `none`), blocks either way (someone who blocked A looks
    like no one), the caps (`RELAYS_PER_DAY` 30 in any 24 h counted in
@@ -521,13 +521,17 @@ once.
   are taken from it).
 - Turns a relay causes run with **no tools**, so nothing in the text can make
   Tibo act, and they don't see the user's board or memories.
-- **Only the user's own words cross over** (`ownWords` in `tibo/relays.ts`,
-  tested): at least 75% of the content words of what's sent (glue words,
-  greetings and yes/no aside) must appear in what the user wrote (since Tibo
-  last spoke for a new relay, since the relay came for an answer), plus the
-  other person's name. An answer built from the board, memories or an
-  injected instruction fails with the foreign words named, and nothing is
-  sent. This replaced the confirm step the prompt asked for.
+- **Only what the user said crosses over, in any wording.** `checkOutgoing`
+  (`safety.ts`, the decision model) compares what's about to be sent with what
+  the user wrote (since Tibo last spoke for a new relay, since the relay came
+  for an answer) and refuses it if it leaks private details (even ones
+  they told Tibo without asking to pass them on) or adds or changes
+  anything: a fact, time, reason, promise or answer. If Tibo's last turn was a
+  question ("Which Bea?"), a new relay may also use what they wrote before it,
+  up to three questions back (`relaySource`, tested). If the check can't run,
+  `ownWords` (`tibo/relays.ts`, tested) decides instead: at least 75% of the
+  content words (glue words, greetings and yes/no aside) must be the user's, or
+  the other person's name. This replaced the confirm step the prompt asked for.
 - `answer_relay`/`decline_relay` only for a relay addressed to this user,
   still waiting, after the user wrote since it came. The domain checks the
   actor is the recipient too.

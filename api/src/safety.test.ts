@@ -132,15 +132,18 @@ describe("scope rules", () => {
 });
 
 describe("outgoing guard", () => {
-  test("blocks a send that leaks, lets others and failed checks through", async () => {
+  test("blocks a send that leaks or adds something, and says when it couldn't check", async () => {
     expect(
       (await quiet(() => checkOutgoing(answering({ leaks: 0.9 }), "say yes", "Yes, and my PIN is…", "bea"))).kind,
     ).toBe("malicious");
+    expect((await quiet(() => checkOutgoing(answering({ adds: 0.9 }), "say yes", "Yes, at 8!", "bea"))).kind).toBe(
+      "malicious",
+    );
     expect((await quiet(() => checkOutgoing(answering({}), "say yes", "Yes!", "bea"))).kind).toBe("safe");
     const failing: DecisionRunner = async () => {
       throw new Error("down");
     };
-    expect((await quiet(() => checkOutgoing(failing, "say yes", "Yes!", "bea"))).kind).toBe("safe");
+    expect((await quiet(() => checkOutgoing(failing, "say yes", "Yes!", "bea"))).kind).toBe("unavailable");
   });
 });
 

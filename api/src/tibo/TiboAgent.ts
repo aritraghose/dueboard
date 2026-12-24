@@ -1791,7 +1791,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (message) this.send({ type: "updated", message });
   }
 
-  private relayTools(unanswered: string): RelayTools {
+  private relayTools(source: string): RelayTools {
     const relays = relayClient(this.env.DOMAIN, this.name);
     const failure = (error: { tag: string; message: string; details?: Record<string, unknown> }) => ({
       error: error.message,
@@ -1805,11 +1805,19 @@ export class TiboAgent extends Agent<AgentEnv> {
         .join(", ")}. Use their words, or ask them what to say.`,
       code: "NotUsersWords",
     });
-    const sharesTooMuch = {
+    const saysMore = {
       error:
-        "Not sent: it shares more about the user than they asked to send. Send only what they said, or ask them first.",
-      code: "SharesTooMuch",
+        "Not sent: it says more than the user asked you to pass on. Leave out what they only told you and anything they didn't say, or ask them first.",
+      code: "SaysMore",
     } as const;
+    /** Null when the text says only what the user did. If the meaning can't be checked, the words are. */
+    const refused = async (said: string, text: string, to: { username: string; name: string }) => {
+      const verdict = await checkOutgoing(this.safetyRunner(), said, text, to.username);
+      if (verdict.kind === "safe") return null;
+      if (verdict.kind === "malicious") return saysMore;
+      const own = ownWords(text, `${said}\n${to.username} ${to.name}`);
+      return own.ok ? null : notTheirs(own.foreign);
+    };
     const answerable = (relayId: string) => {
       const card = this.cards.get(relayId);
       const shown = card ? this.thread.get(card.messageId)?.relay : undefined;
@@ -1833,10 +1841,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       send: async (to, message) => {
         const target = await relays.check(to);
         if (!target.ok) return failure(target.error);
-        const own = ownWords(message, `${unanswered}\n${target.value.username} ${target.value.name}`);
-        if (!own.ok) return notTheirs(own.foreign);
-        const leak = await checkOutgoing(this.safetyRunner(), unanswered, message, target.value.username);
-        if (leak.kind === "malicious") return sharesTooMuch;
+        const refusal = await refused(source, message, target.value);
+        if (refusal) return refusal;
         const sent = await relays.send(target.value.username, message);
         if (!sent.ok) return failure(sent.error);
         this.showSent(sent.value);
@@ -1850,10 +1856,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       answer: async (relayId, answer) => {
         const allowed = answerable(relayId);
         if ("error" in allowed) return allowed;
-        const own = ownWords(answer, `${allowed.since}\n${allowed.username} ${allowed.name}`);
-        if (!own.ok) return notTheirs(own.foreign);
-        const leak = await checkOutgoing(this.safetyRunner(), allowed.since, answer, allowed.username);
-        if (leak.kind === "malicious") return sharesTooMuch;
+        const refusal = await refused(allowed.since, answer, allowed);
+        if (refusal) return refusal;
         const result = await relays.answer(relayId, answer);
         if (!result.ok) {
           if (result.error.tag === "RelayClosed") void this.relaySync(relayId);
