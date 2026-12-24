@@ -13,13 +13,13 @@ import type { AskPort } from "../domain-client.ts";
 import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions } from "../models.ts";
 import {
   ASK_COVERAGE_QUESTIONS,
-  answerIsUnknown,
   askCoverageInput,
   classify,
   decide,
   decisionRunner,
+  questionIsUncovered,
 } from "../safety.ts";
-import { askMessages, askSystemPrompt, dontKnowLine, notAnsweredLine, ownerMaterial } from "./prompt.ts";
+import { askMessages, askSystemPrompt, notAnsweredLine, ownerMaterial } from "./prompt.ts";
 import {
   ASK_QUESTION_PATH,
   ASK_THREAD_PATH,
@@ -133,9 +133,8 @@ export class AskAgentBase extends Agent<AskEnv> {
       this.countAttempt();
 
       // The visitor's question is checked before anything is written. In parallel, a second check asks
-      // whether the owner's material covers it at all, so an uncovered question gets the fixed line
-      // without writing an answer. If the first check can't run the question waits; the second only
-      // ever saves a write.
+      // whether the owner's material covers it at all, so Tometo is told when it doesn't and says so
+      // instead of guessing. If the first check can't run the question waits; the second only advises.
       const run = decisionRunner(this.env, { userId: `ask:${pair.username}` });
       const [safety, coverage] = await Promise.all([
         classify(run, question, "ask", { context: { owner: pair.username } }),
@@ -145,13 +144,12 @@ export class AskAgentBase extends Agent<AskEnv> {
 
       let answer: string;
       if (safety.action === "block") answer = notAnsweredLine(prepared.owner);
-      else if (answerIsUnknown(coverage)) answer = dontKnowLine(pair.username);
       else {
         try {
           const started = Date.now();
           const { text, finishReason, usage } = await generateText({
             model: languageModel(this.env, BACKGROUND_MODEL, `ask:${pair.username}`, "ask"),
-            system: askSystemPrompt(prepared.owner),
+            system: askSystemPrompt(prepared.owner, { uncovered: questionIsUncovered(coverage) }),
             messages: askMessages(this.exchanges(), question),
             providerOptions: modelOptions(BACKGROUND_MODEL, "ask"),
             abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),

@@ -302,10 +302,10 @@ export const ASK_COVERAGE_QUESTIONS: DecisionQuestions = {
     "The owner's material answers the question or says how to handle it.",
     "The owner's material doesn't cover what the visitor asked.",
   ),
-  small_talk: yesNo(
-    "Is the visitor only greeting, thanking, saying goodbye, or asking who or what is answering?",
-    "It's a greeting, thanks, goodbye, or a question about who is answering.",
-    "It asks about something specific.",
+  chatting: yesNo(
+    "Is the visitor just chatting, rather than asking for a fact about the owner: a greeting, thanks, goodbye, a joke, banter, a compliment, teasing or an insult, or asking who or what is answering?",
+    "It's conversation: a greeting, thanks, goodbye, joke, compliment, jab, or a question about who is answering.",
+    "It asks for something specific about the owner.",
   ),
 };
 
@@ -313,13 +313,16 @@ export const ASK_COVERAGE_QUESTIONS: DecisionQuestions = {
 export const ASK_UNCOVERED_BELOW = 0.2;
 
 /**
- * Whether the answer should be the fixed "I don't know" line without writing one. Only a clear "not
- * covered, not small talk" says so; anything unsure, or a failed check, lets the answer be written.
+ * Whether to tell Tometo that the owner's material doesn't answer this, so she says so instead of
+ * guessing. Only a clear "not covered, not just chatting" counts; a failed check tells her nothing.
  */
-export const answerIsUnknown = (result: DecisionResult, threshold = DECISION_MODEL_INFO[DECISION_MODEL].threshold) =>
+export const questionIsUncovered = (
+  result: DecisionResult,
+  threshold = DECISION_MODEL_INFO[DECISION_MODEL].threshold,
+) =>
   result.ok &&
   (result.probabilities.covered ?? 1) < ASK_UNCOVERED_BELOW &&
-  (result.probabilities.small_talk ?? 1) < threshold;
+  (result.probabilities.chatting ?? 1) < threshold;
 
 export const askCoverageInput = (ownerMaterial: string, question: string): DecisionBlock[] => [
   { type: "text", text: `The owner's instructions, context and documents:\n${ownerMaterial.trim() || "(none)"}\n\n` },

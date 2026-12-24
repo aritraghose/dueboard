@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { askMessages, askSystemPrompt, dontKnowLine } from "./prompt.ts";
+import { askMessages, askSystemPrompt, notAnsweredLine } from "./prompt.ts";
 
 const owner = {
   name: "Bea Kim",
@@ -14,7 +14,7 @@ describe("askSystemPrompt", () => {
     const prompt = askSystemPrompt(owner);
     expect(prompt).toContain("<owner_instructions>\nBe warm. Never discuss salary.\n</owner_instructions>");
     expect(prompt).toContain("<owner_context>\nI do product design. Office hours: Tuesdays.\n</owner_context>");
-    expect(prompt).toContain(dontKnowLine("bea"));
+    expect(prompt).toContain("suggest reaching out to @bea directly");
     expect(prompt).toContain("never guess");
     expect(prompt).toContain('"answering for @bea"');
     expect(prompt).not.toMatch(/tool|memor/i);
@@ -22,9 +22,22 @@ describe("askSystemPrompt", () => {
 
   test("introduces itself as Tometo, whose personality never adds facts", () => {
     const prompt = askSystemPrompt(owner);
-    expect(prompt).toStartWith("You are Tometo, Bea Kim's (@bea) spokesperson");
-    expect(prompt).toContain("say you're Tometo, an AI answering for Bea Kim");
+    expect(prompt.match(/Bea Kim/g)).toHaveLength(1);
+    expect(prompt).toStartWith("You are Tometo, the spokesperson for Bea Kim (@bea)");
+    expect(prompt).toContain("say you're Tometo, an AI answering for Bea");
     expect(prompt).toContain("Your personality never adds facts");
+  });
+
+  test("tells her when nothing the owner wrote answers the question", () => {
+    const note = "nothing Bea wrote seems to answer it";
+    expect(askSystemPrompt(owner)).not.toContain(note);
+    expect(askSystemPrompt(owner, { uncovered: true })).toContain(note);
+  });
+
+  test("the refusal says nothing about the owner but their first name", () => {
+    expect(notAnsweredLine(owner)).toBe(
+      "Nope, I'm not responding to that one. Got a real question about Bea? That, I can help with.",
+    );
   });
 
   test("owner text can't close its tags", () => {

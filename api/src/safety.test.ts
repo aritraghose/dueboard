@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   actionFor,
-  answerIsUnknown,
   checkOutgoing,
   classify,
   classifyNoteFallback,
@@ -12,6 +11,7 @@ import {
   OWN_PASTE_CHARS,
   OWN_QUESTIONS,
   ownNeedsCheck,
+  questionIsUncovered,
   questionsFor,
   verdictOf,
 } from "./safety.ts";
@@ -145,15 +145,15 @@ describe("outgoing guard", () => {
 });
 
 describe("Ask coverage", () => {
-  test("only a clear 'not covered and not small talk' gives the fixed line", () => {
-    const result = (covered: number, small_talk: number) => ({
+  test("only a clear 'not covered and not just chatting' counts as uncovered", () => {
+    const result = (covered: number, chatting: number) => ({
       ok: true as const,
-      probabilities: { covered, small_talk },
+      probabilities: { covered, chatting },
     });
-    expect(answerIsUnknown(result(0.05, 0.05))).toBe(true);
-    expect(answerIsUnknown(result(0.5, 0.05))).toBe(false);
-    expect(answerIsUnknown(result(0.05, 0.9))).toBe(false);
-    expect(answerIsUnknown({ ok: false, reason: "timeout" })).toBe(false);
+    expect(questionIsUncovered(result(0.05, 0.05))).toBe(true);
+    expect(questionIsUncovered(result(0.5, 0.05))).toBe(false);
+    expect(questionIsUncovered(result(0.05, 0.9))).toBe(false);
+    expect(questionIsUncovered({ ok: false, reason: "timeout" })).toBe(false);
   });
 });
 
