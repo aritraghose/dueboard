@@ -22,6 +22,7 @@ import {
   ASK_MONTHLY_ANSWER_CAP_DEFAULT,
   ASK_QUESTION_MAX_LENGTH,
   ASK_QUESTIONS_LIST_LIMIT,
+  ASK_SIGNED_IN_MONTHLY_ANSWERS,
 } from "./ask-constants.ts";
 import { type AskGate, askGate, askRetentionCutoff, cleanAskText, groupAskThreads } from "./ask-rules.ts";
 import {
@@ -78,11 +79,11 @@ const answersThisMonth = (db: Executor, userId: string, now: Date) =>
     const timeZone = yield* timeZoneOf(db, userId);
     const period = periodOf(now, timeZone);
     const [row] = yield* db
-      .select({ answers: AskUsage.answers })
+      .select({ loggedOut: AskUsage.answers, signedIn: AskUsage.signedInAnswers })
       .from(AskUsage)
       .where(and(eq(AskUsage.userId, userId), eq(AskUsage.period, period)))
       .pipe(orDieOnDbError);
-    return { answers: row?.answers ?? 0, period, resetsAt: nextResetAt(now, timeZone) };
+    return { loggedOut: row?.loggedOut ?? 0, signedIn: row?.signedIn ?? 0, resetsAt: nextResetAt(now, timeZone) };
   });
 
 const documentsOf = (db: Executor, userId: string) =>
@@ -102,7 +103,8 @@ export const getAskSettings = Effect.fn("getAskSettings")(function* (userId: str
     instructions: row?.instructions ?? "",
     sharedContext: row?.sharedContext ?? "",
     monthlyAnswerCap: row?.monthlyAnswerCap ?? ASK_MONTHLY_ANSWER_CAP_DEFAULT,
-    poolUsed: usage.answers,
+    poolUsed: usage.loggedOut,
+    signedInUsed: usage.signedIn,
     resetsAt: usage.resetsAt,
     documents: (yield* documentsOf(db, userId)).map(
       (row) => new AskDocument({ id: row.id, name: row.name, text: row.text, createdAt: row.createdAt }),
@@ -253,15 +255,15 @@ export const prepareAsk = Effect.fn("prepareAsk")(function* (username: string, v
   const row = yield* settingsRow(db, owner.id);
   const blocks = visitorUserId !== null ? yield* blocksBetween(db, visitorUserId, owner.id) : null;
   const blocked = blocks !== null && (blocks.aBlockedB || blocks.bBlockedA);
-  const signedIn = visitorUserId !== null;
+  const usage = yield* answersThisMonth(db, owner.id, new Date());
   const gate = askGate({
     found: true,
     enabled: row?.enabled ?? false,
     blocked,
     self: visitorUserId === owner.id,
-    visitor: signedIn ? "user" : "anon",
-    poolUsed: signedIn ? 0 : (yield* answersThisMonth(db, owner.id, new Date())).answers,
-    poolCap: row?.monthlyAnswerCap ?? ASK_MONTHLY_ANSWER_CAP_DEFAULT,
+    ...(visitorUserId !== null
+      ? { used: usage.signedIn, cap: ASK_SIGNED_IN_MONTHLY_ANSWERS }
+      : { used: usage.loggedOut, cap: row?.monthlyAnswerCap ?? ASK_MONTHLY_ANSWER_CAP_DEFAULT }),
   });
   if (gate !== "ok") return { ok: false, gate } as AskPrepared;
   const documents = yield* documentsOf(db, owner.id);
@@ -291,17 +293,20 @@ export const recordAsk = Effect.fn("recordAsk")(function* (
   const id = newId();
   yield* transaction(db, (tx) =>
     Effect.gen(function* () {
-      // Ask answers never touch anyone's AI allowance. Logged-out ones count against the owner's Ask pool.
-      if (visitorUserId === null) {
-        const timeZone = yield* timeZoneOf(tx, owner.id);
-        yield* tx
-          .insert(AskUsage)
-          .values({ userId: owner.id, period: periodOf(new Date(), timeZone), answers: 1 })
-          .onConflictDoUpdate({
-            target: [AskUsage.userId, AskUsage.period],
-            set: { answers: sql`${AskUsage.answers} + 1`, updatedAt: new Date() },
-          });
-      }
+      // Ask answers never touch anyone's AI allowance. They count against the owner's Ask page, signed-in apart.
+      const timeZone = yield* timeZoneOf(tx, owner.id);
+      const added = visitorUserId === null ? { answers: 1, signedInAnswers: 0 } : { answers: 0, signedInAnswers: 1 };
+      yield* tx
+        .insert(AskUsage)
+        .values({ userId: owner.id, period: periodOf(new Date(), timeZone), ...added })
+        .onConflictDoUpdate({
+          target: [AskUsage.userId, AskUsage.period],
+          set: {
+            answers: sql`${AskUsage.answers} + ${added.answers}`,
+            signedInAnswers: sql`${AskUsage.signedInAnswers} + ${added.signedInAnswers}`,
+            updatedAt: new Date(),
+          },
+        });
       const cleanQuestion = cleanAskText(question).slice(0, ASK_QUESTION_MAX_LENGTH);
       if (cleanQuestion.length === 0) return;
       yield* tx.insert(AskQuestions).values({

@@ -710,13 +710,20 @@ export const AskUsage = pgTable(
   {
     userId: text("user_id").notNull(),
     period: text("period").notNull(),
+    /** Logged-out visitors' answers. */
     answers: integer("answers").notNull().default(0),
+    /** Signed-in visitors' answers, the owner's own tests included. */
+    signedInAnswers: integer("signed_in_answers").notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.period] }), check("ask_usage_answers", sql`${t.answers} >= 0`)],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.period] }),
+    check("ask_usage_answers", sql`${t.answers} >= 0`),
+    check("ask_usage_signed_in_answers", sql`${t.signedInAnswers} >= 0`),
+  ],
 );
 
 export const AskQuestions = pgTable(

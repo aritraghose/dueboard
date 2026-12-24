@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a9025242-b7f3-4bb8-a48b-3e2d1acc8efb",
+  "prevIds": [
+    "ca586ba6-515a-446f-b40a-4755d647c27f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ask_usage",
+        "signed_in_answers"
+      ],
+      "writes": [
+        "s|col|public.ask_usage.signed_in_answers",
+        "n|col|public.ask_usage.signed_in_answers",
+        "e|col|public.ask_usage.signed_in_answers"
+      ],
+      "reads": [
+        "n|tbl|public.ask_usage",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ask_usage"
+      ],
+      "writes": [
+        "s|ck|public.ask_usage.ask_usage_signed_in_answers",
+        "n|ck|public.ask_usage.ask_usage_signed_in_answers",
+        "e|ck|public.ask_usage.ask_usage_signed_in_answers",
+        "n|con|public.ask_usage.ask_usage_signed_in_answers"
+      ],
+      "reads": [
+        "n|tbl|public.ask_usage",
+        "n|sch|public",
+        "n|col|public.ask_usage.signed_in_answers"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ask_usage",
+        "name": "signed_in_answers",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ask_usage",
+        "name": "ask_usage_signed_in_answers",
+        "value": "\"signed_in_answers\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

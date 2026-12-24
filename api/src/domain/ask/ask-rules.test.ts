@@ -13,9 +13,8 @@ const open: AskGateInput = {
   enabled: true,
   blocked: false,
   self: false,
-  visitor: "anon",
-  poolUsed: 0,
-  poolCap: 50,
+  used: 0,
+  cap: 50,
 };
 
 describe("groupAskThreads", () => {
@@ -58,32 +57,28 @@ describe("groupAskThreads", () => {
 describe("askGate", () => {
   test("lets a question through when everything allows it", () => {
     expect(askGate(open)).toBe("ok");
-    expect(askGate({ ...open, visitor: "user" })).toBe("ok");
   });
 
   test("is off by default, for unknown owners and blocks", () => {
     expect(askGate({ ...open, enabled: false })).toBe("off");
     expect(askGate({ ...open, found: false })).toBe("off");
-    expect(askGate({ ...open, visitor: "user", blocked: true })).toBe("off");
+    expect(askGate({ ...open, blocked: true })).toBe("off");
   });
 
-  test("the owner can preview their page, even while it's off", () => {
-    expect(askGate({ ...open, visitor: "user", self: true, enabled: false })).toBe("ok");
+  test("the owner can preview their page, even while it's off, until its answers run out", () => {
+    expect(askGate({ ...open, self: true, enabled: false })).toBe("ok");
+    expect(askGate({ ...open, self: true, enabled: false, used: 150, cap: 150 })).toBe("unavailable");
   });
 
-  test("logged-out visitors draw on the owner's pool", () => {
-    expect(askGate({ ...open, poolUsed: 49 })).toBe("ok");
-    expect(askGate({ ...open, poolUsed: 50 })).toBe("unavailable");
-    expect(askGate({ ...open, poolUsed: 3, poolCap: 3 })).toBe("unavailable");
-  });
-
-  test("signed-in visitors never draw on the pool", () => {
-    expect(askGate({ ...open, visitor: "user", poolUsed: 50 })).toBe("ok");
+  test("stops at the month's cap", () => {
+    expect(askGate({ ...open, used: 49 })).toBe("ok");
+    expect(askGate({ ...open, used: 50 })).toBe("unavailable");
+    expect(askGate({ ...open, used: 149, cap: 150 })).toBe("ok");
+    expect(askGate({ ...open, used: 150, cap: 150 })).toBe("unavailable");
   });
 
   test("says off before anything else, so a disabled page never hints at usage", () => {
-    expect(askGate({ ...open, enabled: false, poolUsed: 99 })).toBe("off");
-    expect(askGate({ ...open, enabled: false, visitor: "user", poolUsed: 99 })).toBe("off");
+    expect(askGate({ ...open, enabled: false, used: 99 })).toBe("off");
   });
 });
 

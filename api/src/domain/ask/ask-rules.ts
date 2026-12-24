@@ -5,17 +5,16 @@ export interface AskGateInput {
   readonly enabled: boolean;
   readonly blocked: boolean;
   readonly self: boolean;
-  readonly visitor: "user" | "anon";
-  readonly poolUsed: number;
-  readonly poolCap: number;
+  /** The page's answers this month to visitors like this one (signed in or not), and how many it can give. */
+  readonly used: number;
+  readonly cap: number;
 }
 
 export type AskGate = "ok" | "off" | "unavailable";
 
 export const askGate = (input: AskGateInput): AskGate => {
   if (!input.found || input.blocked || !(input.enabled || input.self)) return "off";
-  if (input.visitor === "user") return "ok";
-  return input.poolUsed < input.poolCap ? "ok" : "unavailable";
+  return input.used < input.cap ? "ok" : "unavailable";
 };
 
 export const askRetentionCutoff = (now: Date): Date =>

@@ -7,6 +7,7 @@ import {
   ASK_MONTHLY_ANSWER_CAP_MAX,
   ASK_QUESTION_RETENTION_DAYS,
   ASK_SHARED_CONTEXT_MAX_LENGTH,
+  ASK_SIGNED_IN_MONTHLY_ANSWERS,
   type AskConversation,
   type AskSettings,
   type AskSettingsPatch,
@@ -1087,17 +1088,65 @@ function AskFiles({ settings }: { settings: AskSettings }) {
 const POOL_OPTIONS = [5, 10, 25, 50].filter((value) => value <= ASK_MONTHLY_ANSWER_CAP_MAX);
 const POOL = "the answers for logged-out visitors";
 
+function AnswerMeter({
+  who,
+  used,
+  cap,
+  resetsAt,
+}: {
+  who: "Signed-in" | "Logged-out";
+  used: number;
+  cap: number;
+  resetsAt: Date;
+}) {
+  const shown = Math.min(used, cap);
+  return (
+    <div className="flex flex-col gap-2">
+      <div
+        role="meter"
+        aria-label={`${who} answers used this month`}
+        aria-valuemin={0}
+        aria-valuemax={cap}
+        aria-valuenow={shown}
+        className="h-1.5 overflow-hidden rounded-full bg-usage-track"
+      >
+        <div className="h-full rounded-full bg-usage" style={{ width: `${(shown / cap) * 100}%` }} />
+      </div>
+      <p className="flex justify-between gap-3 text-xs text-muted-foreground">
+        <span className={cn(shown >= cap && "text-usage-empty")}>
+          {shown >= cap
+            ? `All used this month: ${who.toLowerCase()} visitors see “unavailable right now”`
+            : `${shown} of ${cap} used this month`}
+        </span>
+        <span className="shrink-0">
+          Resets {resetsAt.toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+        </span>
+      </p>
+    </div>
+  );
+}
+
 function AskPool({ settings, saving, save }: { settings: AskSettings; saving: string | null; save: AskSave }) {
   const [picked, setPicked] = useState<number | null>(null);
   const cap = picked ?? settings.monthlyAnswerCap;
   const options = POOL_OPTIONS.includes(cap) ? POOL_OPTIONS : [...POOL_OPTIONS, cap].sort((a, b) => a - b);
-  const used = Math.min(settings.poolUsed, cap);
   return (
     <Panel>
       <Row
+        title="Answers for signed-in visitors"
+        description="People with an account share these each month, and your own test questions count too. Asking never uses anyone's AI requests."
+      >
+        <AnswerMeter
+          who="Signed-in"
+          used={settings.signedInUsed}
+          cap={ASK_SIGNED_IN_MONTHLY_ANSWERS}
+          resetsAt={settings.resetsAt}
+        />
+      </Row>
+      <Row
         id="ask-pool"
         title="Answers for logged-out visitors"
-        description="People who aren't signed in share this many answers each month. Signed-in visitors don't count here, and nobody's Ask questions use their AI requests."
+        description="People who aren't signed in share this many answers each month."
       >
         <div className="flex flex-col gap-2">
           <Select
@@ -1120,24 +1169,7 @@ function AskPool({ settings, saving, save }: { settings: AskSettings; saving: st
               ))}
             </SelectContent>
           </Select>
-          <div
-            role="meter"
-            aria-label="Logged-out answers used this month"
-            aria-valuemin={0}
-            aria-valuemax={cap}
-            aria-valuenow={used}
-            className="h-1.5 overflow-hidden rounded-full bg-usage-track"
-          >
-            <div className="h-full rounded-full bg-usage" style={{ width: `${(used / cap) * 100}%` }} />
-          </div>
-          <p className="flex justify-between gap-3 text-xs text-muted-foreground">
-            <span className={cn(used >= cap && "text-usage-empty")}>
-              {used >= cap
-                ? "All used this month: logged-out visitors see “unavailable right now”"
-                : `${used} of ${cap} used this month`}
-            </span>
-            <span>Resets {settings.resetsAt.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
-          </p>
+          <AnswerMeter who="Logged-out" used={settings.poolUsed} cap={cap} resetsAt={settings.resetsAt} />
         </div>
       </Row>
     </Panel>

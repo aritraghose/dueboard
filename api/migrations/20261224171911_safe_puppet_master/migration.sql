@@ -1,0 +1,2 @@
+ALTER TABLE "ask_usage" ADD COLUMN "signed_in_answers" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "ask_usage" ADD CONSTRAINT "ask_usage_signed_in_answers" CHECK ("signed_in_answers" >= 0);

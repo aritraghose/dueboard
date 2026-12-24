@@ -6,6 +6,8 @@ export const ASK_SHARED_CONTEXT_COLUMN_MAX = 8000;
 
 export const ASK_MONTHLY_ANSWER_CAP_DEFAULT = 50;
 export const ASK_MONTHLY_ANSWER_CAP_MAX = 50;
+/** Answers a month one Ask page gives signed-in visitors, its owner's own tests included. */
+export const ASK_SIGNED_IN_MONTHLY_ANSWERS = 150;
 
 export const ASK_DOCUMENTS_MAX = 2;
 export const ASK_DOCUMENT_MAX_LENGTH = 12000;

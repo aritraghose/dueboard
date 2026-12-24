@@ -162,6 +162,7 @@ export function resetBackend() {
     sharedContext: "I build developer tools and I'm shipping v2 this month.",
     monthlyAnswerCap: 50,
     poolUsed: 6,
+    signedInUsed: 23,
     resetsAt: monthEnd,
     documents: [],
   });

@@ -44,6 +44,7 @@ export class AskSettings extends Schema.Class<AskSettings>("AskSettings")({
   sharedContext: Schema.String,
   monthlyAnswerCap: Schema.Number,
   poolUsed: Schema.Number,
+  signedInUsed: Schema.Number,
   resetsAt: Schema.Date,
   documents: Schema.Array(AskDocument),
 }) {}
