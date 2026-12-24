@@ -35,6 +35,15 @@ export const receiptFor = (call: DomainCall, value: unknown, text: string = call
   };
 };
 
+export const failedReceipt = (call: DomainCall, reason: string): TiboReceipt => ({
+  text: `${call.summary}: ${reason}`,
+  failed: true,
+  reason,
+  ...(call.item?.id
+    ? { item: { kind: call.item.kind, id: call.item.id, ...(call.item.title ? { title: call.item.title } : {}) } }
+    : {}),
+});
+
 export class TurnLedger {
   readonly receipts: TiboReceipt[] = [];
   readonly held: DomainCall[] = [];

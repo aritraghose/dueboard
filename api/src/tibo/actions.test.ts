@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BULK_LIMIT, receiptFor, TurnLedger } from "./actions.ts";
+import { BULK_LIMIT, failedReceipt, receiptFor, TurnLedger } from "./actions.ts";
 
 describe("TurnLedger", () => {
   test("changes past the bulk limit must wait, held ones included", () => {
@@ -52,5 +52,30 @@ describe("receiptFor", () => {
       id: "t9",
     });
     expect(receiptFor(call, "deleted-id-as-string").item).toBeUndefined();
+  });
+});
+
+describe("failedReceipt", () => {
+  const call = {
+    rpc: "DeleteTask" as const,
+    payload: { id: "t1" },
+    summary: "Delete task: Call mom",
+    done: "Deleted task: Call mom",
+    keys: ["tasks"],
+    verb: "Deleted",
+  };
+
+  test("keeps the reason apart from the change, and names the item", () => {
+    const item = { kind: "task" as const, id: "t1", title: "Call mom" };
+    expect(failedReceipt({ ...call, item }, "Couldn't reach the app.")).toEqual({
+      text: "Delete task: Call mom: Couldn't reach the app.",
+      failed: true,
+      reason: "Couldn't reach the app.",
+      item,
+    });
+  });
+
+  test("a create that failed has no item to point at", () => {
+    expect(failedReceipt({ ...call, item: { kind: "task", title: "Call mom" } }, "No.").item).toBeUndefined();
   });
 });

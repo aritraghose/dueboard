@@ -69,6 +69,8 @@ export interface TiboReceipt {
   readonly verb?: string;
   readonly item?: TiboItemRef;
   readonly failed?: boolean;
+  /** Why it failed. `text` ends with it too. */
+  readonly reason?: string;
 }
 
 export interface TiboHeldItem {

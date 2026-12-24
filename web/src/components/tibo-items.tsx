@@ -1,14 +1,18 @@
 import type { Goal, Habit, Task } from "@dueboard/api/rpc";
-import type { TiboItemRef, TiboReceipt } from "@dueboard/api/tibo";
-import { useAtomValue } from "@effect/atom-react";
+import type { TiboItemKind, TiboItemRef, TiboReceipt } from "@dueboard/api/tibo";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   CheckIcon,
   CircleAlertIcon,
+  CircleCheckIcon,
   FlameIcon,
   type LucideIcon,
   NotebookPenIcon,
+  PencilIcon,
+  SquareIcon,
   TagIcon,
   TimerIcon,
   Trash2Icon,
@@ -17,6 +21,7 @@ import * as React from "react";
 import { GoalBar, GoalMeta } from "@/components/goal-progress";
 import { HabitRing } from "@/components/habit-ring";
 import { TaskMeta } from "@/components/task-list";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Trace, TraceIcon, TraceLine } from "@/components/ui/trace";
 import { useTimeZone } from "@/hooks/use-bootstrap";
@@ -111,15 +116,19 @@ export const shownReceipts = (receipts: readonly TiboReceipt[]) =>
   receipts.filter((receipt) => receipt.failed || !QUIET_RECEIPTS.some((prefix) => receipt.text.startsWith(prefix)));
 
 export function TiboReceipts({ receipts }: { receipts: readonly TiboReceipt[] }) {
-  const cards = receipts.filter((receipt) => receipt.item && !receipt.failed);
-  const lines = receipts.filter((receipt) => !receipt.item || receipt.failed);
+  const cards = receipts.filter((receipt) => receipt.item || receipt.failed);
+  const lines = receipts.filter((receipt) => !receipt.item && !receipt.failed);
   return (
     <div className="flex w-full flex-col gap-1.5">
       {cards.length > 0 && (
         <ul aria-label="What Tibo changed" className="flex flex-col gap-1.5">
           {cards.map((receipt, index) => (
-            <li key={`${receipt.item?.id}-${index}`}>
-              <ItemCard receipt={receipt} item={receipt.item as TiboItemRef} />
+            <li key={`${receipt.item?.id ?? "failed"}-${index}`}>
+              {receipt.failed ? (
+                <FailedItem receipt={receipt} />
+              ) : (
+                <ItemCard receipt={receipt} item={receipt.item as TiboItemRef} />
+              )}
             </li>
           ))}
         </ul>
@@ -127,9 +136,9 @@ export function TiboReceipts({ receipts }: { receipts: readonly TiboReceipt[] })
       {lines.length > 0 && (
         <Trace aria-label="What Tibo did" className="gap-1 px-1">
           {lines.map((receipt, index) => (
-            <TraceLine key={index} status={receipt.failed ? "error" : undefined} className="text-xs">
-              <TraceIcon className={receipt.failed ? undefined : "text-primary"}>
-                {receipt.failed ? <CircleAlertIcon /> : <CheckIcon />}
+            <TraceLine key={index} className="text-xs">
+              <TraceIcon className="text-primary">
+                <CheckIcon />
               </TraceIcon>
               <span className="min-w-0">{receipt.text}</span>
             </TraceLine>
@@ -169,14 +178,14 @@ function ItemCard({ receipt, item }: { receipt: TiboReceipt; item: TiboItemRef }
 const shellClass =
   "relative flex w-full items-start gap-3 rounded-xl border border-sidebar-border bg-sidebar py-2 pr-3 pl-2.5 text-left text-sidebar-foreground";
 
-function Verb({ receipt }: { receipt: TiboReceipt }) {
+function Verb({ receipt, faded = false }: { receipt: TiboReceipt; faded?: boolean }) {
   if (!receipt.verb) return null;
   return (
     <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
       {receipt.verb === "Deleted" ? (
         <Trash2Icon aria-hidden="true" className="size-3" />
       ) : (
-        <CheckIcon aria-hidden="true" className="size-3 text-primary" />
+        <CheckIcon aria-hidden="true" className={cn("size-3", !faded && "text-primary")} />
       )}
       {receipt.verb}
     </span>
@@ -220,16 +229,110 @@ function Opener({
   );
 }
 
-function Placeholder({ receipt, gone }: { receipt: TiboReceipt; gone: boolean }) {
+const KIND_ICON: Record<TiboItemKind, LucideIcon> = {
+  task: SquareIcon,
+  habit: CircleCheckIcon,
+  goal: CircleCheckIcon,
+  note: NotebookPenIcon,
+  session: TimerIcon,
+  tag: TagIcon,
+};
+
+/** Splits "Delete task: Call mom: Couldn't reach the app." Older receipts don't carry their reason apart. */
+function failureOf({ text, reason, item }: TiboReceipt) {
+  const cut = reason !== undefined && text.endsWith(`: ${reason}`) ? text.length - reason.length - 2 : -1;
+  const end = cut === -1 ? text.lastIndexOf(": ") : cut;
+  const change = end === -1 ? text : text.slice(0, end);
+  const why = end === -1 ? null : text.slice(end + 2);
+  const colon = change.indexOf(": ");
+  return colon === -1
+    ? { action: item?.title ? change : null, target: item?.title ?? change, why }
+    : { action: change.slice(0, colon), target: change.slice(colon + 2), why };
+}
+
+/** A change that didn't happen, laid out like the go-ahead card that asked for it. */
+function FailedItem({ receipt }: { receipt: TiboReceipt }) {
+  const { action, target, why } = failureOf(receipt);
+  const Icon = receipt.text.startsWith("Delete")
+    ? Trash2Icon
+    : receipt.text.startsWith("Stop")
+      ? SquareIcon
+      : receipt.item
+        ? KIND_ICON[receipt.item.kind]
+        : PencilIcon;
   return (
-    <div className={cn(shellClass, "items-center")}>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={cn("text-sm leading-5 font-medium", gone ? "text-muted-foreground" : "animate-pulse")}>
+    <div className={cn(shellClass, "border-destructive/30 bg-bubble-tibo text-bubble-tibo-foreground")}>
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-destructive/10 text-destructive">
+        <Icon aria-hidden="true" className="size-4" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-start justify-between gap-3">
+          <span
+            className={cn(
+              "min-w-0 leading-5 wrap-break-word",
+              action ? "text-xs text-muted-foreground" : "text-sm font-medium",
+            )}
+          >
+            {action ?? target}
+          </span>
+          <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] leading-5 font-medium text-destructive">
+            <CircleAlertIcon aria-hidden="true" className="size-3" />
+            Not done
+          </span>
+        </span>
+        {action && <span className="text-sm leading-5 font-medium wrap-break-word">{target}</span>}
+        {why && <span className="mt-0.5 text-xs text-muted-foreground wrap-break-word">{why}</span>}
+      </span>
+    </div>
+  );
+}
+
+const isMissing = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause) as { _tag?: string } | undefined;
+  return error?._tag?.endsWith("NotFound") === true;
+};
+
+/** Stands in for an item that is loading, is gone, or couldn't be loaded. */
+function Placeholder({
+  receipt,
+  item,
+  result,
+  retry,
+}: {
+  receipt: TiboReceipt;
+  item: TiboItemKind;
+  result: AsyncResult.AsyncResult<unknown, unknown>;
+  retry: () => void;
+}) {
+  const failed = AsyncResult.isFailure(result);
+  const missing = failed && isMissing(result.cause);
+  const Icon = KIND_ICON[item];
+  return (
+    <div className={cn(shellClass, "items-center", missing && "border-dashed bg-transparent")}>
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+        <Icon aria-hidden="true" className="size-4" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span
+          className={cn(
+            "text-sm leading-5 font-medium wrap-break-word",
+            missing && "text-muted-foreground",
+            !failed && "animate-pulse motion-reduce:animate-none",
+          )}
+        >
           {titleOf(receipt)}
         </span>
-        {gone && <span className="text-xs text-muted-foreground">No longer exists</span>}
+        {failed && (
+          <span className="text-xs text-muted-foreground">{missing ? "No longer exists" : "Couldn't load"}</span>
+        )}
       </span>
-      <Verb receipt={receipt} />
+      {failed && !missing ? (
+        <Button variant="outline" size="sm" disabled={result.waiting} onClick={retry}>
+          Try again
+        </Button>
+      ) : (
+        <Verb receipt={receipt} faded={missing} />
+      )}
     </div>
   );
 }
@@ -247,12 +350,14 @@ function Gone({ receipt }: { receipt: TiboReceipt }) {
 }
 
 function TaskItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
-  const result = useAtomValue(taskAtom(id));
+  const atom = taskAtom(id);
+  const result = useAtomValue(atom);
+  const retry = useAtomRefresh(atom);
   const { today, openTask } = useOpeners();
   const tags = useTagMap();
   const { setStatus } = useTaskActions();
   if (!AsyncResult.isSuccess(result) || !today) {
-    return <Placeholder receipt={receipt} gone={AsyncResult.isFailure(result)} />;
+    return <Placeholder receipt={receipt} item="task" result={result} retry={retry} />;
   }
   const task = result.value;
   const settled = task.status === "settled";
@@ -286,10 +391,13 @@ function TaskItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
 }
 
 function HabitItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
-  const result = useAtomValue(habitAtom(id));
+  const atom = habitAtom(id);
+  const result = useAtomValue(atom);
+  const retry = useAtomRefresh(atom);
   const { openHabit } = useOpeners();
   const color = useHabitColor();
-  if (!AsyncResult.isSuccess(result)) return <Placeholder receipt={receipt} gone={AsyncResult.isFailure(result)} />;
+  if (!AsyncResult.isSuccess(result))
+    return <Placeholder receipt={receipt} item="habit" result={result} retry={retry} />;
   const { habit, schedule, streak, progress } = result.value;
   return (
     <div data-tag={color} className={cn(shellClass, "items-center")}>
@@ -318,11 +426,13 @@ function HabitItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
 }
 
 function GoalItem({ id, receipt }: { id: string; receipt: TiboReceipt }) {
-  const result = useAtomValue(goalAtom(id));
+  const atom = goalAtom(id);
+  const result = useAtomValue(atom);
+  const retry = useAtomRefresh(atom);
   const { today, openGoal } = useOpeners();
   const color = useGoalColor();
   if (!AsyncResult.isSuccess(result) || !today) {
-    return <Placeholder receipt={receipt} gone={AsyncResult.isFailure(result)} />;
+    return <Placeholder receipt={receipt} item="goal" result={result} retry={retry} />;
   }
   const { goal } = result.value;
   const done = goal.status === "completed";

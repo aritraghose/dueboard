@@ -22,7 +22,14 @@ import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
 import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
 import { checkOutgoing, classify, type DecisionRunner, decisionRunner } from "../safety.ts";
-import { MAX_TOOL_STEPS, type PendingAction, PendingActions, receiptFor, TurnLedger } from "./actions.ts";
+import {
+  failedReceipt,
+  MAX_TOOL_STEPS,
+  type PendingAction,
+  PendingActions,
+  receiptFor,
+  TurnLedger,
+} from "./actions.ts";
 import { type Activity, ActivityLog } from "./activity.ts";
 import { memoryRunDetail, thinkingDetail, toolLabel } from "./activity-rules.ts";
 import {
@@ -1761,7 +1768,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         for (const key of call.keys) changed.add(key);
         step.end();
       } else {
-        receipts.push({ text: `${call.summary}: ${result.error.message}`, failed: true });
+        receipts.push(failedReceipt(call, result.error.message));
         step.end("failed", result.error.message);
       }
     }
