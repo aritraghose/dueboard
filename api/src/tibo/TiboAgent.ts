@@ -143,6 +143,7 @@ import {
   receivedEventBody,
   relayListView,
   relayRetryDelay,
+  relaySource,
   sentEventBody,
   withoutAnswer,
 } from "./relays.ts";
@@ -1378,7 +1379,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           },
         },
         reminders: this.reminderTools(profile.timeZone, today),
-        relays: this.relayTools(unansweredText(recent)),
+        relays: this.relayTools(relaySource(recent)),
         images: { make: (input) => this.makeImage(ledger, input) },
       });
       if (this.dev) void this.logContextSizes(context, tools);

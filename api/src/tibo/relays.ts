@@ -3,7 +3,7 @@
 import { RELAY_TTL_MS } from "../domain/relays/relay-constants.ts";
 import type { RelayJson } from "../domain-client.ts";
 import type { ContextSection } from "./context.ts";
-import type { TiboRelayCard, TiboRelayStatus } from "./protocol.ts";
+import type { TiboMessage, TiboRelayCard, TiboRelayStatus } from "./protocol.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS relay_cards (
@@ -236,6 +236,35 @@ export const contentWords = (text: string): string[] =>
   )
     .map((word) => word.replace(/['’]s$/, ""))
     .filter((word) => word.length > 1 && !GLUE.has(word));
+
+const CLARIFYING_ROUNDS = 3;
+const SOURCE_MAX_CHARS = 2000;
+
+/**
+ * What the user wrote that a new relay may draw on: everything since Tibo last spoke, plus, while Tibo's
+ * last turn was a question ("Which Bea?"), what they wrote just before it. An app event in between means
+ * Tibo was asking about something else, so it stops there.
+ */
+export const relaySource = (recent: readonly TiboMessage[]): string => {
+  const words: string[] = [];
+  let index = recent.length - 1;
+  for (let round = 0; index >= 0; round++) {
+    for (; index >= 0 && recent[index]!.role !== "tibo"; index--) {
+      const message = recent[index]!;
+      if (message.role === "user") {
+        if (!message.flagged) words.unshift(message.body);
+      } else if (round > 0) {
+        return words.join("\n").slice(-SOURCE_MAX_CHARS);
+      }
+    }
+    let asked = false;
+    for (; index >= 0 && recent[index]!.role === "tibo"; index--) {
+      if (recent[index]!.body.includes("?")) asked = true;
+    }
+    if (!asked || round >= CLARIFYING_ROUNDS || recent[index]?.role !== "user") break;
+  }
+  return words.join("\n").slice(-SOURCE_MAX_CHARS);
+};
 
 export const OWN_WORDS_SHARE = 0.75;
 
