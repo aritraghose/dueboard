@@ -23,11 +23,11 @@ import {
   ASK_ANSWER_MAX_LENGTH,
   ASK_DOCUMENT_MAX_LENGTH,
   ASK_DOCUMENT_NAME_MAX_LENGTH,
-  ASK_INSTRUCTIONS_MAX_LENGTH,
+  ASK_INSTRUCTIONS_COLUMN_MAX,
   ASK_MONTHLY_ANSWER_CAP_DEFAULT,
   ASK_MONTHLY_ANSWER_CAP_MAX,
   ASK_QUESTION_MAX_LENGTH,
-  ASK_SHARED_CONTEXT_MAX_LENGTH,
+  ASK_SHARED_CONTEXT_COLUMN_MAX,
   CONNECTION_REQUEST_STATUS,
   DEFAULT_MODEL_FAMILY,
   GOAL_COUNT_MAX,
@@ -691,11 +691,11 @@ export const AskSettingsTable = pgTable(
   (t) => [
     check(
       "ask_settings_instructions_length",
-      sql`char_length(${t.instructions}) <= ${sql.raw(String(ASK_INSTRUCTIONS_MAX_LENGTH))}`,
+      sql`char_length(${t.instructions}) <= ${sql.raw(String(ASK_INSTRUCTIONS_COLUMN_MAX))}`,
     ),
     check(
       "ask_settings_shared_context_length",
-      sql`char_length(${t.sharedContext}) <= ${sql.raw(String(ASK_SHARED_CONTEXT_MAX_LENGTH))}`,
+      sql`char_length(${t.sharedContext}) <= ${sql.raw(String(ASK_SHARED_CONTEXT_COLUMN_MAX))}`,
     ),
     check(
       "ask_settings_monthly_answer_cap",

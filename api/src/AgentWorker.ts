@@ -81,6 +81,7 @@ const AgentWorker = Cloudflare.Worker("AgentWorker", {
     CHAT_RATE_LIMIT: Cloudflare.RateLimit(LIMITS.chat.name, bindingProps(LIMITS.chat)),
     AskAgent: Cloudflare.DurableObject("AskAgent"),
     ASK_RATE_LIMIT: Cloudflare.RateLimit(LIMITS.ask.name, bindingProps(LIMITS.ask)),
+    ASK_GUEST_RATE_LIMIT: Cloudflare.RateLimit(LIMITS.askGuest.name, bindingProps(LIMITS.askGuest)),
     JobScheduler: Cloudflare.DurableObject("JobScheduler"),
     TURNSTILE_SITE_KEY: turnstile(TURNSTILE_TEST_SITE_KEY, (widget) => widget.sitekey),
     TURNSTILE_SECRET: turnstile(Redacted.make(TURNSTILE_TEST_SECRET), (widget) => widget.secret),

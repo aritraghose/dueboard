@@ -75,7 +75,7 @@ Tibo is a friend who lives in the app: quirky, a little overconfident and funny,
 Turn on a public page at `/@username/ask` where anyone can ask questions about you, and **Tometo**, your spokesperson, answers for you. She's warm, fun and protective of you, and she answers only from what you give her: your instructions, the context you share, and up to two PDFs, such as your CV. Before anything is saved, you can read and edit the text taken from each PDF. When she doesn't know an answer, she says so and suggests reaching out to you directly, rather than guessing.
 
 - Tometo is separate from Tibo. She can't see your chat with Tibo, your memories or your plan.
-- Asking never uses anyone's AI messages. People who aren't signed in share a monthly pool you set, from 1 to 50 answers.
+- Asking never uses anyone's AI messages. People who are signed in can ask 10 questions an hour, up to 500 characters each. People who aren't can ask 5, up to 100 characters each, and share a monthly pool you set, from 1 to 50 answers.
 - You can read the questions people asked in Settings for 30 days, and visitors are told that.
 - Visitors pass a quick bot check when they open the page. The page is off until you turn it on.
 

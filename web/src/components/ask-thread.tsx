@@ -1,5 +1,5 @@
 import type { AskExchange } from "@dueboard/api/ask";
-import { ASK_QUESTION_MAX_LENGTH, type AskPage, type Person } from "@dueboard/api/rpc";
+import { ASK_GUEST_QUESTION_MAX_LENGTH, ASK_QUESTION_MAX_LENGTH, type AskPage, type Person } from "@dueboard/api/rpc";
 import { Link } from "@tanstack/react-router";
 import { SendIcon, UserRoundIcon } from "lucide-react";
 import * as React from "react";
@@ -35,6 +35,7 @@ export function AskThread({
   className?: string;
 }) {
   const { person } = page;
+  const maxLength = signedIn ? ASK_QUESTION_MAX_LENGTH : ASK_GUEST_QUESTION_MAX_LENGTH;
   const { state, pending, ask, verify } = useAskThread(person.username, page.available);
   const [error, setError] = React.useState<Exclude<AskError, "verify"> | null>(null);
   /** A question sent before the bot check passed. It goes out as soon as it does. */
@@ -55,7 +56,7 @@ export function AskThread({
 
   const submit = (question: string) => {
     if (state.status !== "ready" || pending !== null) return;
-    if (question.length > ASK_QUESTION_MAX_LENGTH) return setError("invalid");
+    if (question.length > maxLength) return setError("invalid");
     if (state.needsVerification) {
       setError(null);
       setQueued(question);
@@ -95,15 +96,22 @@ export function AskThread({
           {state.status === "ready" && state.needsVerification && (
             <HumanCheck siteKey={state.siteKey} onToken={check} />
           )}
-          {error && (
-            <p role="alert" className="px-1 text-xs text-destructive">
-              {ERROR_LINE[error]}
-            </p>
+          {!signedIn && error === "limited" ? (
+            <SignInNudge gains="to keep asking.">That's all the questions I can take from guests for now.</SignInNudge>
+          ) : !signedIn && draft.length >= maxLength ? (
+            <SignInNudge gains="to send longer ones.">Guests get {maxLength} characters per message.</SignInNudge>
+          ) : (
+            error && (
+              <p role="alert" className="px-1 text-xs text-destructive">
+                {error === "invalid" ? `Write a question of up to ${maxLength} characters.` : ERROR_LINE[error]}
+              </p>
+            )
           )}
           <AskComposer
             name={firstName(person)}
             draft={draft}
             setDraft={setDraft}
+            maxLength={maxLength}
             disabled={state.status !== "ready" || pending !== null || queued !== null}
             onSubmit={submit}
           />
@@ -122,14 +130,32 @@ export function AskThread({
 
 const firstName = (person: Person) => person.name.trim().split(/\s+/)[0] || `@${person.username}`;
 
-const ERROR_LINE: Record<Exclude<AskError, "verify">, string> = {
+const ERROR_LINE: Record<Exclude<AskError, "verify" | "invalid">, string> = {
   off: "This Ask page isn't available right now.",
   unavailable: "Answers are unavailable right now. Try again later.",
   limited: "You've asked a lot in a short time. Try again later.",
-  invalid: `Write a question of up to ${ASK_QUESTION_MAX_LENGTH} characters.`,
   busy: "Still answering your last question.",
   network: "Couldn't send your question. Check your connection and try again.",
 };
+
+/** Tometo, at a logged-out visitor's limit. Signing in is what lifts it. */
+function SignInNudge({ children, gains }: { children: React.ReactNode; gains: string }) {
+  return (
+    <p
+      role="status"
+      className="rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3 py-2 text-sm text-pretty text-bubble-tibo-foreground"
+    >
+      {children}{" "}
+      <Link
+        to="/auth"
+        className="rounded-sm font-medium text-primary underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        Sign in
+      </Link>{" "}
+      {gains}
+    </p>
+  );
+}
 
 function AskHeader({ person, typing, headerEnd }: { person: Person; typing: boolean; headerEnd?: React.ReactNode }) {
   return (
@@ -293,20 +319,22 @@ function AskComposer({
   name,
   draft,
   setDraft,
+  maxLength,
   disabled,
   onSubmit,
 }: {
   name: string;
   draft: string;
   setDraft: (value: string) => void;
+  maxLength: number;
   disabled: boolean;
   onSubmit: (question: string) => void;
 }) {
   const formRef = React.useRef<HTMLFormElement>(null);
   const question = draft.trim();
-  const over = draft.length > ASK_QUESTION_MAX_LENGTH;
+  const over = draft.length > maxLength;
   const canSend = question.length > 0 && !over && !disabled;
-  const near = draft.length > ASK_QUESTION_MAX_LENGTH - 80;
+  const near = draft.length >= maxLength * 0.8;
   return (
     <form
       ref={formRef}
@@ -336,7 +364,7 @@ function AskComposer({
         >
           {near && (
             <span className={cn("text-xs text-muted-foreground tabular-nums", over && "text-destructive")}>
-              {draft.length}/{ASK_QUESTION_MAX_LENGTH}
+              {draft.length}/{maxLength}
             </span>
           )}
           <InputGroupButton

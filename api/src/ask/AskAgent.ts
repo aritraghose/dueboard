@@ -4,6 +4,8 @@ import { Agent, type Connection } from "agents";
 import { generateText } from "ai";
 import {
   ASK_ANSWER_MAX_LENGTH,
+  ASK_GUEST_HOURLY,
+  ASK_GUEST_QUESTION_MAX_LENGTH,
   ASK_QUESTION_MAX_LENGTH,
   ASK_THREAD_MAX,
   ASK_VISITOR_HOURLY,
@@ -41,6 +43,7 @@ export interface AskEnv {
   readonly AI_GATEWAY_ID: string;
   readonly ASK: AskPort;
   readonly ASK_RATE_LIMIT: RateLimit;
+  readonly ASK_GUEST_RATE_LIMIT: RateLimit;
   readonly TURNSTILE_SITE_KEY: string;
   readonly TURNSTILE_SECRET: string;
   readonly TURNSTILE_HOSTNAMES: readonly string[];
@@ -129,7 +132,8 @@ export class AskAgentBase extends Agent<AskEnv> {
   ): Promise<AskResponse> {
     const refuse = (error: AskRefusal): AskResponse => ({ ok: false, error, needsVerification: !this.verified });
     const question = typeof body?.question === "string" ? clean(body.question) : "";
-    if (question.length === 0 || question.length > ASK_QUESTION_MAX_LENGTH) return refuse("invalid");
+    const maxLength = pair.visitor.kind === "anon" ? ASK_GUEST_QUESTION_MAX_LENGTH : ASK_QUESTION_MAX_LENGTH;
+    if (question.length === 0 || question.length > maxLength) return refuse("invalid");
     if (!this.verified) return refuse("verify");
     if (this.answering) return refuse("busy");
     this.answering = true;
@@ -204,11 +208,12 @@ export class AskAgentBase extends Agent<AskEnv> {
     const [{ count } = { count: 0 }] = this.db
       .exec<{ count: number }>(`SELECT COUNT(*) AS count FROM ask_attempts`)
       .toArray();
-    if (count >= ASK_VISITOR_HOURLY) return false;
-    const keys = [visitor.kind === "user" ? `u:${visitor.id}` : `v:${visitor.id}`];
-    if (visitor.kind === "anon") keys.push(`ip:${ip ?? "unknown"}`);
+    const guest = visitor.kind === "anon";
+    if (count >= (guest ? ASK_GUEST_HOURLY : ASK_VISITOR_HOURLY)) return false;
+    const limiter = guest ? this.env.ASK_GUEST_RATE_LIMIT : this.env.ASK_RATE_LIMIT;
+    const keys = guest ? [`v:${visitor.id}`, `ip:${ip ?? "unknown"}`] : [`u:${visitor.id}`];
     for (const key of keys) {
-      const { success } = await this.env.ASK_RATE_LIMIT.limit({ key });
+      const { success } = await limiter.limit({ key });
       if (!success) return false;
     }
     return true;

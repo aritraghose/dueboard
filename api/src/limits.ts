@@ -58,7 +58,14 @@ export const LIMITS = {
     namespaceId: 1009,
     simple: { limit: 3, period: 60 },
     key: "visitor",
-    where: "AgentWorker: `AskAgent` (`ask/AskAgent.ts`), before each model call",
+    where: "AgentWorker: `AskAgent` (`ask/AskAgent.ts`), signed-in visitors, before each model call",
+  }),
+  askGuest: limit({
+    name: "ASK_GUEST_RATE_LIMIT",
+    namespaceId: 1015,
+    simple: { limit: 2, period: 60 },
+    key: "visitor",
+    where: "AgentWorker: `AskAgent` (`ask/AskAgent.ts`), logged-out visitors, before each model call",
   }),
   askDocument: limit({
     name: "ASK_DOCUMENT_RATE_LIMIT",
