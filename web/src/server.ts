@@ -4,6 +4,7 @@ import {
   ASK_DOCUMENT_CONVERT_PATH,
   ASK_QUESTION_PATH,
   ASK_THREAD_PATH,
+  ASK_VERIFY_PATH,
   ASK_VISITOR_COOKIE,
   ASK_VISITOR_COOKIE_MAX_AGE_S,
   type AskConversion,
@@ -149,7 +150,7 @@ async function proxyAsk(request: Request, url: URL, segment: string, rest: strin
   const route = rest.join("/");
   const allowed =
     (route === ASK_THREAD_PATH && request.method === "GET") ||
-    (route === ASK_QUESTION_PATH && request.method === "POST");
+    ((route === ASK_QUESTION_PATH || route === ASK_VERIFY_PATH) && request.method === "POST");
   if (!allowed) return notFound();
   let username: string | null = null;
   try {

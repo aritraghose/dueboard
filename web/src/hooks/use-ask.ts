@@ -3,11 +3,13 @@ import {
   ASK_DOCUMENT_CONVERT_PATH,
   ASK_QUESTION_PATH,
   ASK_THREAD_PATH,
+  ASK_VERIFY_PATH,
   type AskConversion,
   type AskExchange,
   type AskRefusal,
   type AskResponse,
   type AskThread,
+  type AskVerifyResponse,
 } from "@dueboard/api/ask";
 import type { AskSettingsPatch } from "@dueboard/api/rpc";
 import * as Atom from "effect/reactivity/Atom";
@@ -109,7 +111,7 @@ export function useAskThread(username: string, enabled: boolean) {
   }, [username, enabled]);
 
   const ask = useCallback(
-    async (question: string, token?: string): Promise<{ ok: true } | { ok: false; error: AskError }> => {
+    async (question: string): Promise<{ ok: true } | { ok: false; error: AskError }> => {
       if (busy.current) return { ok: false, error: "busy" };
       busy.current = true;
       setPending(question);
@@ -118,7 +120,7 @@ export function useAskThread(username: string, enabled: boolean) {
           method: "POST",
           credentials: "same-origin",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(token ? { question, token } : { question }),
+          body: JSON.stringify({ question }),
         });
         const result = (await response.json().catch(() => null)) as AskResponse | null;
         if (!result) return { ok: false, error: response.status === 429 ? "limited" : "network" };
@@ -144,5 +146,26 @@ export function useAskThread(username: string, enabled: boolean) {
     [username],
   );
 
-  return { state, pending, ask };
+  const verify = useCallback(
+    async (token: string): Promise<boolean> => {
+      try {
+        const response = await fetch(askUrl(username, ASK_VERIFY_PATH), {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token }),
+        });
+        const { verified } = (await response.json()) as AskVerifyResponse;
+        if (verified) {
+          setState((current) => (current.status === "ready" ? { ...current, needsVerification: false } : current));
+        }
+        return verified;
+      } catch {
+        return false;
+      }
+    },
+    [username],
+  );
+
+  return { state, pending, ask, verify };
 }

@@ -2,6 +2,7 @@ export const ASK_AGENT = "ask-agent";
 
 export const ASK_THREAD_PATH = "thread";
 export const ASK_QUESTION_PATH = "ask";
+export const ASK_VERIFY_PATH = "verify";
 
 export const ASK_VISITOR_COOKIE = "__Host-dueboard-ask";
 export const ASK_VISITOR_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
@@ -29,7 +30,15 @@ export interface AskThread {
 
 export interface AskRequest {
   readonly question: string;
-  readonly token?: string;
+}
+
+/** The Turnstile token from the check that runs when the page opens. */
+export interface AskVerifyRequest {
+  readonly token: string;
+}
+
+export interface AskVerifyResponse {
+  readonly verified: boolean;
 }
 
 export type AskRefusal = "off" | "unavailable" | "quota" | "limited" | "verify" | "invalid" | "busy";

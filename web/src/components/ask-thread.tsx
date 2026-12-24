@@ -35,28 +35,22 @@ export function AskThread({
   className?: string;
 }) {
   const { person } = page;
-  const { state, pending, ask } = useAskThread(person.username, page.available);
-  const [error, setError] = React.useState<AskError | null>(null);
-  const [waiting, setWaiting] = React.useState<string | null>(null);
-  const [check, setCheck] = React.useState(0);
+  const { state, pending, ask, verify } = useAskThread(person.username, page.available);
+  const [error, setError] = React.useState<Exclude<AskError, "verify"> | null>(null);
+  /** A question sent before the bot check passed. It goes out as soon as it does. */
+  const [queued, setQueued] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState("");
 
-  const send = async (question: string, token?: string) => {
+  const send = async (question: string) => {
     setError(null);
+    setQueued(null);
     setDraft("");
-    const result = await ask(question, token);
-    if (result.ok) {
-      setWaiting(null);
-      return;
-    }
+    const result = await ask(question);
+    if (result.ok) return;
     setDraft((current) => current || question);
-    if (result.error === "verify") {
-      setWaiting(question);
-      setCheck((n) => n + 1);
-    } else {
-      setWaiting(null);
-      setError(result.error);
-    }
+    // The pass ran out while the page sat open: the check shows again, and the question follows it.
+    if (result.error === "verify") setQueued(question);
+    else setError(result.error);
   };
 
   const submit = (question: string) => {
@@ -64,11 +58,16 @@ export function AskThread({
     if (question.length > ASK_QUESTION_MAX_LENGTH) return setError("invalid");
     if (state.needsVerification) {
       setError(null);
-      setWaiting(question);
-      setCheck((n) => n + 1);
+      setQueued(question);
       return;
     }
     void send(question);
+  };
+
+  const check = async (token: string) => {
+    const passed = await verify(token);
+    if (passed && queued !== null) void send(queued);
+    return passed;
   };
 
   const exchanges = state.status === "ready" ? state.exchanges : [];
@@ -93,8 +92,8 @@ export function AskThread({
           )}
         </div>
         <div className="flex flex-col gap-2 px-3 pt-2 pb-3 md:mx-auto md:w-1/2 md:px-0">
-          {waiting !== null && state.status === "ready" && (
-            <TurnstileCheck key={check} siteKey={state.siteKey} onToken={(token) => void send(waiting, token)} />
+          {state.status === "ready" && state.needsVerification && (
+            <HumanCheck siteKey={state.siteKey} onToken={check} />
           )}
           {error && (
             <p role="alert" className="px-1 text-xs text-destructive">
@@ -105,7 +104,7 @@ export function AskThread({
             name={firstName(person)}
             draft={draft}
             setDraft={setDraft}
-            disabled={state.status !== "ready" || pending !== null || waiting !== null}
+            disabled={state.status !== "ready" || pending !== null || queued !== null}
             onSubmit={submit}
           />
           <p className="px-1 text-center text-[0.6875rem] text-muted-foreground">
@@ -123,12 +122,11 @@ export function AskThread({
 
 const firstName = (person: Person) => person.name.trim().split(/\s+/)[0] || `@${person.username}`;
 
-const ERROR_LINE: Record<AskError, string> = {
+const ERROR_LINE: Record<Exclude<AskError, "verify">, string> = {
   off: "This Ask page isn't available right now.",
   unavailable: "Answers are unavailable right now. Try again later.",
   quota: "You've used your AI requests for this month. They come back when your month resets.",
   limited: "You've asked a lot in a short time. Try again later.",
-  verify: "The check didn't pass. Try it again.",
   invalid: `Write a question of up to ${ASK_QUESTION_MAX_LENGTH} characters.`,
   busy: "Still answering your last question.",
   network: "Couldn't send your question. Check your connection and try again.",
@@ -335,12 +333,12 @@ function AskComposer({
   );
 }
 
-function TurnstileCheck({ siteKey, onToken }: { siteKey: string; onToken: (token: string) => void }) {
+/** The bot check, run when the page opens. Tometo asks; Cloudflare's box answers, usually by itself. */
+function HumanCheck({ siteKey, onToken }: { siteKey: string; onToken: (token: string) => Promise<boolean> }) {
   const container = React.useRef<HTMLDivElement>(null);
   const callback = React.useRef(onToken);
   callback.current = onToken;
   const [failed, setFailed] = React.useState(false);
-  const [passed, setPassed] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
 
   React.useEffect(() => {
@@ -358,10 +356,9 @@ function TurnstileCheck({ siteKey, onToken }: { siteKey: string; onToken: (token
           theme: "auto",
           size: "flexible",
           callback: (token) => {
-            if (widget && api) api.remove(widget);
-            widget = null;
-            setPassed(true);
-            callback.current(token);
+            void callback.current(token).then((passed) => {
+              if (!cancelled && !passed) setFailed(true);
+            });
           },
           "error-callback": () => setFailed(true),
           "expired-callback": () => {
@@ -379,18 +376,23 @@ function TurnstileCheck({ siteKey, onToken }: { siteKey: string; onToken: (token
   }, [siteKey, attempt]);
 
   return (
-    <div className="flex flex-col gap-2 rounded-2xl border border-bubble-tibo-border bg-bubble-tibo p-3 text-sm text-bubble-tibo-foreground">
-      <p className="text-muted-foreground">
-        {passed ? "Thanks, sending your question." : "A quick check before your first question, to keep bots out."}
+    <div className="flex animate-skeleton flex-col gap-2.5 rounded-2xl border border-bubble-tibo-border bg-bubble-tibo p-3 text-sm text-bubble-tibo-foreground">
+      <p role="status" className="text-balance">
+        {failed
+          ? "Hmm, that didn't go through. Give it another go?"
+          : "Quick one before we talk: you're human, right? Bots don't get past me."}
       </p>
-      <div ref={container} className={cn(!passed && "min-h-16")} />
+      <div ref={container} className={cn("min-h-16", failed && "hidden")} />
       {failed && (
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-destructive">The check didn't load or didn't pass.</p>
-          <Button type="button" size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
-            Try the check again
-          </Button>
-        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="self-start"
+          onClick={() => setAttempt((n) => n + 1)}
+        >
+          Try again
+        </Button>
       )}
     </div>
   );

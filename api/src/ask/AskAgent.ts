@@ -23,11 +23,14 @@ import { askMessages, askSystemPrompt, notAnsweredLine, ownerMaterial } from "./
 import {
   ASK_QUESTION_PATH,
   ASK_THREAD_PATH,
+  ASK_VERIFY_PATH,
   type AskExchange,
   type AskRefusal,
   type AskRequest,
   type AskResponse,
   type AskThread,
+  type AskVerifyRequest,
+  type AskVerifyResponse,
   type AskVisitor,
   parseAskInstanceName,
 } from "./protocol.ts";
@@ -91,6 +94,12 @@ export class AskAgentBase extends Agent<AskEnv> {
         siteKey: this.env.TURNSTILE_SITE_KEY,
       } satisfies AskThread);
     }
+    if (route === ASK_VERIFY_PATH && request.method === "POST") {
+      await this.touch();
+      const body = (await request.json().catch(() => null)) as Partial<AskVerifyRequest> | null;
+      const verified = await this.verify(body?.token, request.headers.get("cf-connecting-ip"));
+      return Response.json({ verified } satisfies AskVerifyResponse, { status: verified ? 200 : 403 });
+    }
     if (route === ASK_QUESTION_PATH && request.method === "POST") {
       await this.touch();
       const body = (await request.json().catch(() => null)) as Partial<AskRequest> | null;
@@ -98,6 +107,19 @@ export class AskAgentBase extends Agent<AskEnv> {
       return Response.json(response, { status: response.ok ? 200 : refusalStatus(response.error) });
     }
     return new Response("Not found", { status: 404 });
+  }
+
+  /** The visitor passes once per session, when they open the page; every question needs that pass. */
+  private async verify(token: unknown, remoteIp: string | null): Promise<boolean> {
+    if (this.verified) return true;
+    const passed = await verifyTurnstile({
+      secret: this.env.TURNSTILE_SECRET,
+      token,
+      remoteIp,
+      hostnames: this.env.TURNSTILE_HOSTNAMES,
+    });
+    if (passed) this.setMeta("verified", "1");
+    return passed;
   }
 
   private async ask(
@@ -108,20 +130,11 @@ export class AskAgentBase extends Agent<AskEnv> {
     const refuse = (error: AskRefusal): AskResponse => ({ ok: false, error, needsVerification: !this.verified });
     const question = typeof body?.question === "string" ? clean(body.question) : "";
     if (question.length === 0 || question.length > ASK_QUESTION_MAX_LENGTH) return refuse("invalid");
+    if (!this.verified) return refuse("verify");
     if (this.answering) return refuse("busy");
     this.answering = true;
     try {
       if (!(await this.withinLimits(pair.visitor, ip))) return refuse("limited");
-      if (!this.verified) {
-        const passed = await verifyTurnstile({
-          secret: this.env.TURNSTILE_SECRET,
-          token: body?.token,
-          remoteIp: ip,
-          hostnames: this.env.TURNSTILE_HOSTNAMES,
-        });
-        if (!passed) return refuse("verify");
-        this.setMeta("verified", "1");
-      }
 
       const visitorUserId = pair.visitor.kind === "user" ? pair.visitor.id : null;
       const prepared = await this.env.ASK.prepare(pair.username, visitorUserId).catch((error: unknown) => {

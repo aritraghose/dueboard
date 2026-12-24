@@ -3,14 +3,16 @@ import { useAtomValue } from "@effect/atom-react";
 import { ClientOnly, createFileRoute, Link } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { MessageCircleQuestionIcon, UserRoundXIcon } from "lucide-react";
+import { UserRoundXIcon } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { AskThread, HeaderPill, ProfileButton } from "@/components/ask-thread";
 import { CharacterLoading } from "@/components/character-loading";
 import { NotificationsButton } from "@/components/notifications-button";
 import { PageEmpty } from "@/components/page";
 import { PublicFrame } from "@/components/public-frame";
+import { TometoMark } from "@/components/tometo-mark";
 import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { askPageAtom } from "@/hooks/use-ask";
 import { useMounted } from "@/hooks/use-mounted";
 import { useSocialActions } from "@/hooks/use-social";
@@ -139,17 +141,25 @@ function Unavailable({ person }: { person: Person }) {
   const name = person.name.trim().split(/\s+/)[0] || `@${person.username}`;
   return (
     <main className="flex flex-1 flex-col px-3">
-      <PageEmpty
-        icon={MessageCircleQuestionIcon}
-        title="This Ask page isn't available"
-        description={`${name} hasn't turned it on, or you can't ask them here. You can still visit their profile.`}
-      >
-        <Button asChild variant="outline">
-          <Link to="/@{$username}" params={{ username: person.username }}>
-            View {name}'s profile
-          </Link>
-        </Button>
-      </PageEmpty>
+      <Empty className="min-h-80 flex-1">
+        <EmptyHeader>
+          <EmptyMedia>
+            <TometoMark className="size-12" />
+          </EmptyMedia>
+          <EmptyTitle className="text-base">{name} hasn't put me on the job yet</EmptyTitle>
+          <EmptyDescription>
+            I'm Tometo. I answer questions for people, but {name} hasn't set me up for it. You can still visit their
+            profile.
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button asChild variant="outline">
+            <Link to="/@{$username}" params={{ username: person.username }}>
+              View {name}'s profile
+            </Link>
+          </Button>
+        </EmptyContent>
+      </Empty>
     </main>
   );
 }

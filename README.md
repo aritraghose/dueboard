@@ -77,7 +77,7 @@ Turn on a public page at `/@username/ask` where anyone can ask questions about y
 - Tometo is separate from Tibo. She can't see your chat with Tibo, your memories or your plan.
 - People who are signed in use their own AI messages to ask. People who aren't use a monthly pool you set, from 1 to 50 answers.
 - You can read the questions people asked in Settings for 30 days, and visitors are told that.
-- Visitors pass a quick bot check before their first question. The page is off until you turn it on.
+- Visitors pass a quick bot check when they open the page. The page is off until you turn it on.
 
 ## AI usage
 
