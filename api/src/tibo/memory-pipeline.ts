@@ -1268,7 +1268,7 @@ async function noteOneFile(
   let imageDecisionMemorable: boolean | null = null;
   let imageNeedsNoteFallback = attachment.kind === "image";
 
-  // Check images directly via gemini-decision-1 (safety + memorability in one call) when supported.
+  // Check images directly via gemini-decision-2 (safety + memorability in one call) when supported.
   if (
     attachment.kind === "image" &&
     attachment.size <= DECISION_IMAGE_MAX_BYTES &&

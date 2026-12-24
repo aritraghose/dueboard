@@ -42,7 +42,7 @@ Step 9 design note for replacing Tibo's step 19 memory pipeline with a cheaper, 
 7. **Embeddings bypass AI Gateway:** `embeddings.ts` calls `env.AI.run("@cf/qwen/qwen3-embedding-0.6b")` directly with no `gateway` option (no AI Gateway logs, metrics, or unified BYOK billing), and Qwen3 is weaker cross-lingually than `gemini-embedding-2`.
 8. **Safety edge-case bugs:**
    - **Flagged-message attachment leak:** in `TiboAgent.ts:1604-1610`, if a message's text check returns `"block"` while its attached file returns `"allow"`, `flagged.add(messageId)` runs but `files.skipNote(fileId)` is **never called**. `noteFiles()` still reads that file's bytes later (`memory-jobs.ts:204` only blanks `said`, not the file).
-   - **Unchecked images:** `fileInput()` returns `null` for `file.kind === "image"` (`TiboAgent.ts:1620`), even though `gemini-decision-1` natively accepts images, so images with prompt-injection text reach `noteFiles()` with prompt-only defense.
+   - **Unchecked images:** `fileInput()` returns `null` for `file.kind === "image"` (`TiboAgent.ts:1620`), even though `gemini-decision-2` natively accepts images, so images with prompt-injection text reach `noteFiles()` with prompt-only defense.
    - **Relayed text reaches extraction:** `thread.after()` passes `<relayed_message>` `system_event` rows straight into `extract()`, relying only on prompt instructions to ignore them.
 9. **DO-RAM `freshMemories` cannot survive restarts or move to a Queue Worker:** The 10-minute in-memory vector cache used to paper over Vectorize eventual consistency vanishes on DO eviction and does not exist in a stateless queue consumer.
 10. **No user edit flow & fallback Neon read:** Users can view and delete memories but cannot edit a mistaken one; `TiboAgent.memoryJobRun()` still has a fallback `tiboClient(env.DOMAIN).profile()` read if `time_zone`/`first_name` are missing.
@@ -72,15 +72,15 @@ Still exclude app-managed items (tasks, habits, goals, notes — Postgres is the
 - `2` (*useful*): active plans, steady preferences, notable events, secondary people.
 - `1` (*minor*): **dropped** (removed from both automatic extraction and the v2 schema `CHECK (importance IN (2, 3))` after the fresh reset). Extraction uses a stricter bar: *"Would this still matter about the user 3 months from now?"* Short-lived color belongs in the `day` summary, not `memories`.
 
-#### `gemini-decision-1` gating (cost + anti-bloat)
+#### `gemini-decision-2` gating (cost + anti-bloat)
 
-`google/gemini-decision-1` (already wired in `api/src/safety.ts`) bills **$0.10 / 1M input tokens and $0 output** (0 output tokens; shared input billed once across multiple questions; supports text, images, and PDFs) — roughly **6–10× cheaper** than `gemini-3.5-flash-lite` ($0.30/1M in + $2.50/1M out incl. thinking). Use it for three calibrated yes/no decisions while keeping Flash-Lite for writing text:
+`google/gemini-decision-2` (already wired in `api/src/safety.ts`) bills **$0.10 / 1M input tokens and $0 output** (0 output tokens; shared input billed once across multiple questions; supports text, images, and PDFs) — roughly **6–10× cheaper** than `gemini-3.5-flash-lite` ($0.30/1M in + $2.50/1M out incl. thinking). Use it for three calibrated yes/no decisions while keeping Flash-Lite for writing text:
 
-1. **Pre-extraction gate:** before calling Flash-Lite on a message batch, ask `gemini-decision-1` one `noul` question: *"Does this conversation contain any lasting personal fact, preference, person, milestone event, or time-bound plan about the user — not just app tasks/habits/sessions or passing small talk?"* Because advancing `extracted_seq` makes a skip **permanent**, use a conservative skip threshold of **`0.30`** (`EXTRACT_GATE_THRESHOLD = 0.30`): only skip Flash-Lite when `p < 0.30` (clearly routine task/habit chatter or small talk). Log `{ gateScore, gatePassed, userMessages, memoriesExtracted }` on every batch so the threshold can be tuned from real Workers Logs data.
-2. **Image safety & file memorability:** confirmed in Google's Decisions API docs (`https://aistudio.google.com/docs/decisions-api#media`), `gemini-decision-1` natively accepts inline base64 images via `{ type: "image", data, mime_type, resolution }` (up to 15 MB, covering `TIBO_FILE_MAX_BYTES = 10 MiB`). Pass uploaded images (default `resolution: "medium"` so small text in screenshots stays legible) to check both hidden AI instructions (`OTHERS_QUESTIONS`) and `memorable` in one cheap call. Verify in `alchemy dev` that AI Gateway's `google/gemini-decision-1` catalog route forwards `{ type: "image", ... }` for PNG/JPEG/WebP/GIF; keep a **note-then-classify fallback** (classify the generated note text if `memorable === true`) for any unsupported format or gateway error. *(Flash-Lite still writes short search notes for files when needed.)*
+1. **Pre-extraction gate:** before calling Flash-Lite on a message batch, ask `gemini-decision-2` one `noul` question: *"Does this conversation contain any lasting personal fact, preference, person, milestone event, or time-bound plan about the user — not just app tasks/habits/sessions or passing small talk?"* Because advancing `extracted_seq` makes a skip **permanent**, use a conservative skip threshold of **`0.30`** (`EXTRACT_GATE_THRESHOLD = 0.30`): only skip Flash-Lite when `p < 0.30` (clearly routine task/habit chatter or small talk). Log `{ gateScore, gatePassed, userMessages, memoriesExtracted }` on every batch so the threshold can be tuned from real Workers Logs data.
+2. **Image safety & file memorability:** confirmed in Google's Decisions API docs (`https://aistudio.google.com/docs/decisions-api#media`), `gemini-decision-2` natively accepts inline base64 images via `{ type: "image", data, mime_type, resolution }` (up to 15 MB, covering `TIBO_FILE_MAX_BYTES = 10 MiB`). Pass uploaded images (default `resolution: "medium"` so small text in screenshots stays legible) to check both hidden AI instructions (`OTHERS_QUESTIONS`) and `memorable` in one cheap call. Verify in `alchemy dev` that AI Gateway's `google/gemini-decision-2` catalog route forwards `{ type: "image", ... }` for PNG/JPEG/WebP/GIF; keep a **note-then-classify fallback** (classify the generated note text if `memorable === true`) for any unsupported format or gateway error. *(Flash-Lite still writes short search notes for files when needed.)*
 3. **Calibrated pruning during consolidation:** score older auto-extracted memories in one batched decision call (*"Will this still be useful to know about the user months from now?"*) instead of relying on noisy LLM self-ratings.
 
-*Keep `gemini-decision-1` off the hot chat-turn recall path* — Vectorize + `gemini-embedding-2` is already ~$0.002/user/mo and avoids adding latency before Tibo replies.
+*Keep `gemini-decision-2` off the hot chat-turn recall path* — Vectorize + `gemini-embedding-2` is already ~$0.002/user/mo and avoids adding latency before Tibo replies.
 
 #### Schema (DO SQLite `memories`)
 
@@ -117,7 +117,7 @@ Use AI SDK structured output (`generateText` with `Output.object(...)` Zod schem
 4. **Anti-bloat cap & periodic consolidation:**
    - Soft cap of **`ACTIVE_MEMORY_CAP = 250`** active memories per user (fits cleanly inside Settings' 500-row UI limit and keeps Vectorize top-8 sharp).
    - **Consolidation pass** (runs inside a `daily` `memory.run` when `activeCount > 150` and ≥30 days since `last_consolidated_at`, or whenever `activeCount >= 240`):
-     1. One `gemini-decision-1` call scores older `source = 'auto'` memories (`importance <= 2`) on lasting usefulness; clearly stale low-scoring items (`p < 0.35`, never `explicit`/`user_edit`) are marked `expired` and deleted from Vectorize.
+     1. One `gemini-decision-2` call scores older `source = 'auto'` memories (`importance <= 2`) on lasting usefulness; clearly stale low-scoring items (`p < 0.35`, never `explicit`/`user_edit`) are marked `expired` and deleted from Vectorize.
      2. One Flash-Lite call merges fragmented `auto` memories about the same entity/topic (e.g., 4 separate facts about a sister or job → 1 crisp memory) via `update` + `supersede`.
 
 #### Expiry of plans and events
@@ -154,7 +154,7 @@ JobsQueue consumer (stateless Worker, 0 DO GB-s during AI/R2/Vectorize I/O)
   │
   ├─ 2. Stateless compute (Queue Worker):                              [0 DO GB-s]
   │     • Fetch R2 bytes directly from `env.TIBO_FILES` for pending file notes
-  │     • Run `gemini-decision-1` pre-extraction gate on the message batch (skip Flash-Lite if < 0.30; log score)
+  │     • Run `gemini-decision-2` pre-extraction gate on the message batch (skip Flash-Lite if < 0.30; log score)
   │     • Run Flash-Lite calls (`noteFiles`, gated `extract`/[`reconcile`], due summaries, day-summary scrubs, consolidation)
   │     • Query Vectorize (only if `activeCount > 40` and candidates exist)
   │     • Embed new/updated memories (+ day summaries if enabled) via `gemini-embedding-2`
@@ -296,7 +296,7 @@ Assumptions: full monthly quota (**150 turns/mo**), 20 active days/mo, ~500 mess
 | `gemini-embedding-2` — memories + reconcile (~25 texts) | ~900 tokens | $0.20 / 1M | $0.0002 |
 | `gemini-embedding-2` — day summaries (20 texts) + search/forget (~15) | ~4,050 tokens | $0.20 / 1M | $0.0008 |
 | **Embeddings subtotal** | **~10,950 tokens** | | **~$0.0022 / mo** |
-| `gemini-decision-1` — pre-extraction gate (~25 batches) + image checks | ~50k in, 0 out | $0.10 / $0 | ~$0.005 |
+| `gemini-decision-2` — pre-extraction gate (~25 batches) + image checks | ~50k in, 0 out | $0.10 / $0 | ~$0.005 |
 | `gemini-3.5-flash-lite` — gated extraction (+ inline merge) (~12 calls) | ~26k in, ~3.2k out | $0.30 / $2.50 | ~$0.016 |
 | `gemini-3.5-flash-lite` — summaries (~21 calls, down from ~80) | ~31.5k in, ~4.2k out | $0.30 / $2.50 | ~$0.020 |
 | `gemini-3.5-flash-lite` — file notes (10 files) | ~15k in, ~1.5k out | $0.30 / $2.50 | ~$0.008 |
@@ -321,7 +321,7 @@ Enforce untrusted-input boundaries in **code** (`memory-rules.ts`, `TiboAgent.ts
    - In day summaries, keep only non-withheld relays with explicit untrusted framing (or summarize only the fact of the exchange + what the user answered).
 3. **Files cannot plant false memories:**
    - Keep `noteFiles()`'s strict `memorable` gate (only personal lasting records like timetables, leases, offer letters, pet photos — or when the user's own text explicitly asks to remember it).
-   - **Close the image safety gap with `gemini-decision-1` (plus note fallback):** confirmed in Google's Decisions API docs, `gemini-decision-1` accepts inline base64 images via `{ type: "image", data, mime_type, resolution: "medium" }` (up to 15 MB, $0.10/1M input tokens). Extend `safety.ts` (`DecisionBlock`) to send image blocks to `gemini-decision-1` for **both** hidden AI-instruction detection (`OTHERS_QUESTIONS`) **and** `memorable` classification in one call — blocking prompt-injection screenshots before they reach `noteFiles()` or extraction. Verify in `alchemy dev` that AI Gateway's `google/gemini-decision-1` catalog route accepts `{ type: "image", ... }` for PNG/JPEG/WebP/GIF; for any format or gateway path that rejects direct image blocks, keep the **note-then-classify fallback** (`classify(safetyRunner, note, "file")` on the generated note text when `memorable === true`, downgrading `memorable = false` if flagged).
+   - **Close the image safety gap with `gemini-decision-2` (plus note fallback):** confirmed in Google's Decisions API docs, `gemini-decision-2` accepts inline base64 images via `{ type: "image", data, mime_type, resolution: "medium" }` (up to 15 MB, $0.10/1M input tokens). Extend `safety.ts` (`DecisionBlock`) to send image blocks to `gemini-decision-2` for **both** hidden AI-instruction detection (`OTHERS_QUESTIONS`) **and** `memorable` classification in one call — blocking prompt-injection screenshots before they reach `noteFiles()` or extraction. Verify in `alchemy dev` that AI Gateway's `google/gemini-decision-2` catalog route accepts `{ type: "image", ... }` for PNG/JPEG/WebP/GIF; for any format or gateway path that rejects direct image blocks, keep the **note-then-classify fallback** (`classify(safetyRunner, note, "file")` on the generated note text when `memorable === true`, downgrading `memorable = false` if flagged).
    - Wrap file notes in `<attached_file_note name="...">...</attached_file_note>` in the extraction prompt so extraction never mistakes file text for the user's own words.
 4. **Hardening the `remember` tool on untrusted turns:**
    - `relayTurn` already runs with `tools = {}`.
@@ -381,7 +381,7 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
 
 1. `feat: add gemini-embedding-2 client via AI Gateway` — implement `embedDocuments` / `embedQuery` in `api/src/tibo/embeddings.ts` with `createAI(...).routed(createGoogle(...).embedding("gemini-embedding-2"), ...)`, `768` dims, prompt task prefixes (`title: ... | text: ...`, `task: search result | query: ...`), and batching ≤100.
 2. `feat: provision TiboMemoryV2 768-dim Vectorize index` — add `MemoryIndexV2` + metadata indexes in `AgentWorker.ts` and `api/alchemy.run.ts`, later cleaned up in `f99782e` so `MEMORY` is the sole index and Qwen3 is removed.
-3. `feat: add dev embed-probe and decision-image probe routes` — `POST .../dev/embed-probe` and `POST .../dev/decision-image-probe` to verify `gemini-embedding-2` and image blocks on `google/gemini-decision-1` through AI Gateway in `alchemy dev`.
+3. `feat: add dev embed-probe and decision-image probe routes` — `POST .../dev/embed-probe` and `POST .../dev/decision-image-probe` to verify `gemini-embedding-2` and image blocks on `google/gemini-decision-2` through AI Gateway in `alchemy dev`.
 
 **Tests:** unit tests in `api/src/tibo/embeddings.test.ts` (prefix formatting, batch chunking, dimension validation, gateway headers) + live `alchemy dev` probe before proceeding to 10b.
 
@@ -395,7 +395,7 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
 
 ### Session 10c — Stateless `memory.run` on `JobsQueue` (done)
 
-1. `feat: add stateless memory.run pipeline and job handler` — `api/src/tibo/memory-pipeline.ts` implementing the 3-phase checkout (10-min lease + `finally` release + retry idempotency via committed job ring & pending vector deletes) → Queue Worker LLM/R2/embed → commit → Vectorize → markEmbedded flow, `gemini-decision-1` pre-extraction gate (`0.30` threshold + structured score logging) + image safety/memorability check (with note-then-classify fallback), structured `Output.object` extraction/merge (single-call for ≤40 memories, 2-step + last-10-SQLite-rows for >40), periodic consolidation pass, day-summary embedding, and `memory.run` handler in `api/src/jobs/handlers.ts` (`touchesNeon: false`, 24/day cap, `status: "more"` slicing).
+1. `feat: add stateless memory.run pipeline and job handler` — `api/src/tibo/memory-pipeline.ts` implementing the 3-phase checkout (10-min lease + `finally` release + retry idempotency via committed job ring & pending vector deletes) → Queue Worker LLM/R2/embed → commit → Vectorize → markEmbedded flow, `gemini-decision-2` pre-extraction gate (`0.30` threshold + structured score logging) + image safety/memorability check (with note-then-classify fallback), structured `Output.object` extraction/merge (single-call for ≤40 memories, 2-step + last-10-SQLite-rows for >40), periodic consolidation pass, day-summary embedding, and `memory.run` handler in `api/src/jobs/handlers.ts` (`touchesNeon: false`, 24/day cap, `status: "more"` slicing).
 2. `refactor: move memory triggers to JobsQueue and retire alarms` — enqueue `memory.run` from `TiboAgent.exclusive()` (after `EXTRACT_USER_MESSAGES` or 60-min settle, coalesced via `next_job_due_at` to at most one pending run per Tibo) and from `JobScheduler`'s daily tick (`memory_users`, 0 Neon wakes) for summaries and expiry sweeps; cancel leftover `runMemoryJobs` alarms once in `onStart()`; delete `api/src/tibo/memory-schedule.ts`, `memory-schedule.test.ts`, and `memory-jobs.ts`; remove the legacy `tiboClient.profile()` fallback.
 3. `feat: scrub summaries on forget and clear all memories` — `forget` and `DELETE /memories/:id` identify affected day summaries (`source_message_ids` + `summaries_fts`), enqueue `trigger: "forget"` to rewrite each affected day summary (1 Flash-Lite call/day), mark parent rollups dirty, and re-embed `s:<day>`; `DELETE /memories` ("Clear all memories") clears memories, summaries, and all `m:*`/`s:*` vectors while advancing watermarks and invalidating active leases; update `persona.ts` forget copy.
 4. `test: cover memory.run races, gate, idempotency, forget and docs` — `memory-pipeline.test.ts`, `recall.test.ts`, `memory-rules.test.ts`, and `sweep.test.ts` covering checkout/commit races, lease expiry & error release, gate skip + logging, retry idempotency, consolidation, forget scrubbing, clear-all, coalescing, legacy alarm cleanup, and zero-Neon daily ticks.
@@ -413,7 +413,7 @@ Split into four Claude Code sessions. Each session is self-contained, fits withi
 
 1. **Extraction cadence — 60-min session settle (or 12 user msgs) vs once daily at midnight?**
    Extracting after 12 user messages or 60 min of quiet keeps same-day recall fresh across long gaps, while once-daily at midnight gives full-day context and even fewer calls (`"remember that..."` is instant either way).
-   *Recommendation:* **12 user messages or 60-min settle** (gated by `gemini-decision-1`).
+   *Recommendation:* **12 user messages or 60-min settle** (gated by `gemini-decision-2`).
 2. **Active memory cap — `250` with monthly consolidation?**
    Triggers consolidation once a user passes `150` active memories (every 30d) or hits `240`, keeping Settings browsable and recall clean (`explicit` and `user_edit` memories are never auto-pruned).
    *Recommendation:* **Yes (`250` cap, consolidate above `150`).**

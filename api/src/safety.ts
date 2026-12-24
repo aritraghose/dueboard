@@ -132,7 +132,7 @@ const toBase64 = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 
-/** Max image payload supported inline by gemini-decision-1 (15 MB). */
+/** Max image payload supported inline by gemini-decision-2 (15 MB). */
 export const DECISION_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
 /** Image MIME types sent directly as image decision blocks. */
 export const DECISION_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
