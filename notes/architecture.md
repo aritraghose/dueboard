@@ -270,6 +270,7 @@ If it gets slow later, add a materialized per-user inbox.
 | `/@username` | public-readable | Tabs `?tab=` Overview (default: counts and the graph), Tasks, Habits, Goals, Diary, Sessions. `routes/@{$username}.tsx` (literal `@` prefix + param), outside `_app`'s guard; signed-in viewers get the app chrome (`AppShell`). Profile card, contribution graph, diary filtered for the viewer. Logged-out visitors can view it. |
 | `/@username/ask` | public-readable | Q&A with the user's Ask agent, only if they enabled it (the owner can always preview). `routes/@{$username}_.ask.tsx` (the `_` keeps it out of the profile's layout). Laid out like `/inbox`: Tometo floating at the top "Answers for @username", a profile button and (signed in) the bell. |
 
+- **Mentions** (`components/mentions.tsx`, `lib/mentions.ts`): typing `@` in Tibo's composer lists the user's connections, matched on username or name. An `@username` in the draft or the thread opens a small profile card on click, if it's a connection or someone a relay went to or came from; anyone else stays plain text.
 - The **Tibo button** sits at the top right of every `_app` page and opens a side panel with the same thread as `/inbox`.
 - Usernames **cannot be changed**, so `/@username` links never break.
 - TanStack Router's literal prefix before a param is the file name `@{$username}.tsx`; link with `to="/@{$username}" params={{ username }}`.

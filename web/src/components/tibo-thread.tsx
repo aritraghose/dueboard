@@ -31,6 +31,7 @@ import {
 import * as React from "react";
 import { CharacterLoading } from "@/components/character-loading";
 import { Markdown } from "@/components/markdown";
+import { MentionsProvider, MentionText, useMentionInput } from "@/components/mentions";
 import {
   AttachButton,
   type DraftFiles,
@@ -101,42 +102,44 @@ export function TiboThread({
     >
       {drop.over && <DropOverlay />}
       <TiboItemsProvider>
-        <MessageScrollerProvider autoScroll>
-          <ThreadHeader thread={thread} headerEnd={headerEnd} onTiboClick={onTiboClick} tiboExpanded={tiboExpanded} />
-          <div className="min-h-0 flex-1">
-            {!thread.loaded ? (
-              <CharacterLoading character="tibo" label="Finding where we left off…" className="pt-24" />
-            ) : thread.messages.length === 0 && thread.pending.length === 0 ? (
-              <ThreadEmpty canSend={thread.connected && !thread.limitReached} send={store.send} />
-            ) : (
-              <ThreadMessages
-                thread={thread}
-                loadOlder={store.loadOlder}
-                onReply={setReplyTo}
-                onReact={store.react}
-                onConfirm={store.confirm}
-              />
-            )}
-          </div>
-          <div
-            className={cn(
-              "flex flex-col gap-2 px-3 pt-2 pb-3 md:mx-auto",
-              fullPage ? "md:w-1/2 md:px-0" : "md:w-[88%] md:px-4",
-            )}
-          >
-            {thread.limitReached ? (
-              <LimitNotice onNavigate={onNavigate} />
-            ) : (
-              <Composer
-                thread={thread}
-                send={store.send}
-                replyTo={replyTo}
-                clearReply={() => setReplyTo(null)}
-                drafts={drafts}
-              />
-            )}
-          </div>
-        </MessageScrollerProvider>
+        <MentionsProvider messages={thread.messages} onNavigate={onNavigate}>
+          <MessageScrollerProvider autoScroll>
+            <ThreadHeader thread={thread} headerEnd={headerEnd} onTiboClick={onTiboClick} tiboExpanded={tiboExpanded} />
+            <div className="min-h-0 flex-1">
+              {!thread.loaded ? (
+                <CharacterLoading character="tibo" label="Finding where we left off…" className="pt-24" />
+              ) : thread.messages.length === 0 && thread.pending.length === 0 ? (
+                <ThreadEmpty canSend={thread.connected && !thread.limitReached} send={store.send} />
+              ) : (
+                <ThreadMessages
+                  thread={thread}
+                  loadOlder={store.loadOlder}
+                  onReply={setReplyTo}
+                  onReact={store.react}
+                  onConfirm={store.confirm}
+                />
+              )}
+            </div>
+            <div
+              className={cn(
+                "flex flex-col gap-2 px-3 pt-2 pb-3 md:mx-auto",
+                fullPage ? "md:w-1/2 md:px-0" : "md:w-[88%] md:px-4",
+              )}
+            >
+              {thread.limitReached ? (
+                <LimitNotice onNavigate={onNavigate} />
+              ) : (
+                <Composer
+                  thread={thread}
+                  send={store.send}
+                  replyTo={replyTo}
+                  clearReply={() => setReplyTo(null)}
+                  drafts={drafts}
+                />
+              )}
+            </div>
+          </MessageScrollerProvider>
+        </MentionsProvider>
       </TiboItemsProvider>
     </section>
   );
@@ -654,10 +657,17 @@ function EntryView({
             )}
             {hasFiles && <MessageAttachments attachments={attachments} hasText={entry.body.length > 0} mine={!tibo} />}
             {tibo ? (
-              <Markdown>{entry.body}</Markdown>
+              <Markdown mentions>{entry.body}</Markdown>
             ) : (
               <>
-                {entry.body && (hasFiles ? <div className="px-2.5 pt-1.5 pr-8 pb-1">{entry.body}</div> : entry.body)}
+                {entry.body &&
+                  (hasFiles ? (
+                    <div className="px-2.5 pt-1.5 pr-8 pb-1">
+                      <MentionText>{entry.body}</MentionText>
+                    </div>
+                  ) : (
+                    <MentionText>{entry.body}</MentionText>
+                  ))}
                 {tail && hasFiles && !entry.body && !photosOnly && <div className="h-4" aria-hidden="true" />}
                 {tail && <Ticks sending={sending} seen={entry.kind === "message" && entry.seen} onPhoto={photosOnly} />}
               </>
@@ -930,6 +940,12 @@ function Composer({
   const [draft, setDraft] = React.useState("");
   const formRef = React.useRef<HTMLFormElement>(null);
   const textarea = React.useRef<HTMLTextAreaElement>(null);
+  const mention = useMentionInput({
+    value: draft,
+    setValue: setDraft,
+    input: textarea,
+    maxLength: MAX_CHAT_MESSAGE_LENGTH,
+  });
   const canSend = (draft.trim().length > 0 || drafts.ready.length > 0) && !drafts.uploading && thread.connected;
   const low = thread.usage && thread.usage.remaining < TIBO_LOW_USAGE ? thread.usage.remaining : null;
   const hint = !thread.connected
@@ -941,6 +957,9 @@ function Composer({
   React.useEffect(() => {
     if (replyTo) textarea.current?.focus();
   }, [replyTo]);
+
+  // The marks behind the text have to wrap exactly as it does.
+  const textClass = cn("px-2.5 py-3 text-sm", !hint && "pr-12 pl-12");
 
   const onSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -958,7 +977,9 @@ function Composer({
           {thread.notice}
         </p>
       )}
-      <form ref={formRef} onSubmit={onSubmit}>
+      <form ref={formRef} onSubmit={onSubmit} className="relative">
+        {mention.menu}
+        {mention.card}
         <InputGroup className="rounded-2xl! border-composer-border! bg-composer!">
           {replyTo && (
             <InputGroupAddon align="block-start" className="pb-0 font-normal">
@@ -980,30 +1001,35 @@ function Composer({
               <DraftTray drafts={drafts} />
             </InputGroupAddon>
           )}
-          <InputGroupTextarea
-            ref={textarea}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            placeholder="Message Tibo…"
-            aria-label="Message"
-            className={cn("max-h-40 min-h-12 py-3 text-sm md:min-h-12", !hint && "pr-12 pl-12")}
-            maxLength={MAX_CHAT_MESSAGE_LENGTH}
-            onPaste={(event) => {
-              if (event.clipboardData.files.length === 0) return;
-              event.preventDefault();
-              drafts.add(event.clipboardData.files);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && replyTo) {
+          <div className="relative flex w-full">
+            {mention.marks(textClass)}
+            <InputGroupTextarea
+              ref={textarea}
+              value={draft}
+              onChange={(event) => mention.onChange(event.currentTarget)}
+              {...mention.inputProps}
+              placeholder="Message Tibo…"
+              aria-label="Message"
+              className={cn("max-h-40 min-h-12 md:min-h-12", textClass)}
+              maxLength={MAX_CHAT_MESSAGE_LENGTH}
+              onPaste={(event) => {
+                if (event.clipboardData.files.length === 0) return;
                 event.preventDefault();
-                clearReply();
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                formRef.current?.requestSubmit();
-              }
-            }}
-          />
+                drafts.add(event.clipboardData.files);
+              }}
+              onKeyDown={(event) => {
+                if (mention.onKeyDown(event)) return;
+                if (event.key === "Escape" && replyTo) {
+                  event.preventDefault();
+                  clearReply();
+                }
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  formRef.current?.requestSubmit();
+                }
+              }}
+            />
+          </div>
           {!hint && (
             <InputGroupAddon align="block-end" className="absolute bottom-0 left-0 w-auto p-2">
               <AttachButton drafts={drafts} disabled={!thread.connected} />

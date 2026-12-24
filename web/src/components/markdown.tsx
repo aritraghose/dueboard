@@ -1,5 +1,6 @@
 import type * as React from "react";
-import { type ExtraProps, Streamdown, useIsCodeFenceIncomplete } from "streamdown";
+import { defaultRehypePlugins, type ExtraProps, Streamdown, useIsCodeFenceIncomplete } from "streamdown";
+import { Mention } from "@/components/mentions";
 import {
   CodeBlock,
   CodeBlockActions,
@@ -10,13 +11,24 @@ import {
   CodeBlockTitle,
 } from "@/components/ui/code-block";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+import { rehypeMentions } from "@/lib/mentions";
 
-export function Markdown({ children, streaming = false }: { children: string; streaming?: boolean }) {
+export function Markdown({
+  children,
+  streaming = false,
+  mentions = false,
+}: {
+  children: string;
+  streaming?: boolean;
+  /** Makes @usernames clickable. Only inside a `MentionsProvider`. */
+  mentions?: boolean;
+}) {
   return (
     <Streamdown
       mode={streaming ? "streaming" : "static"}
       isAnimating={streaming}
-      components={components}
+      components={mentions ? mentionComponents : components}
+      {...(mentions ? { rehypePlugins: mentionPlugins } : {})}
       className="flex flex-col gap-3 text-sm leading-relaxed"
     >
       {children}
@@ -66,4 +78,12 @@ function MarkdownImage({ alt }: React.ComponentProps<"img"> & ExtraProps) {
   return alt ? <span className="text-muted-foreground">[{alt}]</span> : null;
 }
 
+function MarkdownMention({ username, children }: { username?: unknown; children?: React.ReactNode }) {
+  return typeof username === "string" ? <Mention username={username}>{children}</Mention> : children;
+}
+
 const components = { code: MarkdownCode, img: MarkdownImage };
+
+// After the defaults, so the sanitizer doesn't drop the element it adds.
+const mentionPlugins = [...Object.values(defaultRehypePlugins), rehypeMentions];
+const mentionComponents = { ...components, mention: MarkdownMention };
