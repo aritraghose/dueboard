@@ -1,4 +1,4 @@
-import { ASK_QUESTION_RETENTION_DAYS } from "./ask-constants.ts";
+import { ASK_QUESTION_RETENTION_DAYS, ASK_VISITOR_IDLE_MS } from "./ask-constants.ts";
 
 export interface AskGateInput {
   readonly found: boolean;
@@ -24,6 +24,38 @@ export const askRetentionCutoff = (now: Date): Date =>
 
 export const cleanAskText = (text: string): string =>
   text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+
+export interface AskLogRow {
+  readonly id: string;
+  readonly threadId: string | null;
+  readonly askerId: string | null;
+  readonly createdAt: Date;
+}
+
+/**
+ * Groups the question log (newest first) into threads, most recently active first, each oldest first.
+ * Rows from before threads were stored have no thread id: a signed-in visitor's are joined while they
+ * come within one visit of each other, and a logged-out visitor's stand alone, since nothing links them.
+ */
+export const groupAskThreads = <Row extends AskLogRow>(
+  rows: readonly Row[],
+): { readonly id: string; readonly rows: readonly Row[] }[] => {
+  const threads = new Map<string, Row[]>();
+  const lastUnthreaded = new Map<string, { readonly id: string; readonly at: number }>();
+  for (const row of rows) {
+    let id = row.threadId ?? row.id;
+    if (row.threadId === null && row.askerId !== null) {
+      const at = row.createdAt.getTime();
+      const later = lastUnthreaded.get(row.askerId);
+      if (later && later.at - at < ASK_VISITOR_IDLE_MS) id = later.id;
+      lastUnthreaded.set(row.askerId, { id, at });
+    }
+    const thread = threads.get(id);
+    if (thread) thread.push(row);
+    else threads.set(id, [row]);
+  }
+  return [...threads].map(([id, thread]) => ({ id, rows: thread.reverse() }));
+};
 
 export const documentText = (converted: string, max: number): { text: string; truncated: boolean } => {
   const lines = converted.replace(/\r\n?/g, "\n").split("\n");

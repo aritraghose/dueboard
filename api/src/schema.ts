@@ -725,6 +725,8 @@ export const AskQuestions = pgTable(
     id: id(),
     userId: userId(),
     askerId: text("asker_id"),
+    /** One visitor's visit to the Ask page: random, so it links their questions without saying who they are. */
+    threadId: text("thread_id"),
     question: text("question").notNull(),
     answer: text("answer").notNull(),
     createdAt: createdAt(),

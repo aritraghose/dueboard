@@ -110,19 +110,37 @@ export interface DomainBinding {
   wipesDone(userIds: readonly string[]): Promise<{ ok: true }>;
   maintenanceSweep(): Promise<{ sessionsCompleted: number; askPruned: number }>;
   askPrepare(username: string, visitorUserId: string | null): Promise<AskPrepared>;
-  askRecord(username: string, visitorUserId: string | null, question: string, answer: string): Promise<{ ok: true }>;
+  askRecord(
+    username: string,
+    visitorUserId: string | null,
+    question: string,
+    answer: string,
+    threadId: string,
+  ): Promise<{ ok: true }>;
 }
 
 export interface AskPort {
   prepare(username: string, visitorUserId: string | null): Promise<AskPrepared>;
-  record(username: string, visitorUserId: string | null, question: string, answer: string): Promise<void>;
+  record(
+    username: string,
+    visitorUserId: string | null,
+    question: string,
+    answer: string,
+    threadId: string,
+  ): Promise<void>;
 }
 
 export const askPort = (domain: DomainBinding): AskPort =>
   Object.freeze({
     prepare: (username: string, visitorUserId: string | null) => domain.askPrepare(username, visitorUserId),
-    record: async (username: string, visitorUserId: string | null, question: string, answer: string) => {
-      await domain.askRecord(username, visitorUserId, question, answer);
+    record: async (
+      username: string,
+      visitorUserId: string | null,
+      question: string,
+      answer: string,
+      threadId: string,
+    ) => {
+      await domain.askRecord(username, visitorUserId, question, answer, threadId);
     },
   });
 

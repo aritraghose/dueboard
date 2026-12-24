@@ -9,11 +9,11 @@ import {
   AddAskDocumentInput,
   AdjustGoalProgressInput,
   AiUsage,
+  AskConversation,
   AskDocumentLimit,
   AskDocumentNotFound,
   AskDocumentRef,
   AskPage,
-  AskQuestion,
   AskSettings,
   AskSettingsPatch,
   CheckInNotAllowed,
@@ -549,8 +549,8 @@ export class ApiRpcs extends RpcGroup.make(
     success: AskSettings,
     error: Schema.Union([InvalidInput, AskDocumentNotFound]),
   }),
-  Rpc.make("ListAskQuestions", {
-    success: Schema.Array(AskQuestion),
+  Rpc.make("ListAskConversations", {
+    success: Schema.Array(AskConversation),
   }),
 )
   .middleware(Authentication)

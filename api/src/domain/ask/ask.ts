@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import {
   AskDocuments,
@@ -24,15 +24,15 @@ import {
   ASK_QUESTIONS_LIST_LIMIT,
   ASK_UNITS_PER_ANSWER,
 } from "./ask-constants.ts";
-import { type AskGate, askGate, askRetentionCutoff, cleanAskText } from "./ask-rules.ts";
+import { type AskGate, askGate, askRetentionCutoff, cleanAskText, groupAskThreads } from "./ask-rules.ts";
 import {
   AddAskDocumentInput,
+  AskConversation,
   AskDocument,
   AskDocumentLimit,
   AskDocumentNotFound,
   AskDocumentRef,
   AskPage,
-  AskQuestion,
   AskSettings,
   AskSettingsPatch,
 } from "./model.ts";
@@ -161,37 +161,54 @@ export const deleteAskDocument = Effect.fn("deleteAskDocument")(function* (userI
   return yield* getAskSettings(userId);
 });
 
-export const listAskQuestions = Effect.fn("listAskQuestions")(function* (userId: string) {
+export const listAskConversations = Effect.fn("listAskConversations")(function* (userId: string) {
   const db = yield* Database;
-  const rows = yield* db
-    .select({
-      id: AskQuestions.id,
-      question: AskQuestions.question,
-      answer: AskQuestions.answer,
-      createdAt: AskQuestions.createdAt,
-      askerUsername: AuthUsers.username,
-      askerName: AuthUsers.name,
-      askerImage: AuthUsers.image,
-    })
-    .from(AskQuestions)
-    .leftJoin(AuthUsers, eq(AuthUsers.id, AskQuestions.askerId))
-    .where(and(eq(AskQuestions.userId, userId), gte(AskQuestions.createdAt, askRetentionCutoff(new Date()))))
-    .orderBy(desc(AskQuestions.createdAt), desc(AskQuestions.id))
+  const kept = and(eq(AskQuestions.userId, userId), gte(AskQuestions.createdAt, askRetentionCutoff(new Date())));
+  const select = () =>
+    db
+      .select({
+        id: AskQuestions.id,
+        threadId: AskQuestions.threadId,
+        askerId: AskQuestions.askerId,
+        question: AskQuestions.question,
+        answer: AskQuestions.answer,
+        createdAt: AskQuestions.createdAt,
+        askerUsername: AuthUsers.username,
+        askerName: AuthUsers.name,
+        askerImage: AuthUsers.image,
+      })
+      .from(AskQuestions)
+      .leftJoin(AuthUsers, eq(AuthUsers.id, AskQuestions.askerId));
+  const newestFirst = [desc(AskQuestions.createdAt), desc(AskQuestions.id)] as const;
+  const recent = yield* select()
+    .where(kept)
+    .orderBy(...newestFirst)
     .limit(ASK_QUESTIONS_LIST_LIMIT)
     .pipe(orDieOnDbError);
-  return rows.map(
-    (row) =>
-      new AskQuestion({
-        id: row.id,
-        question: row.question,
-        answer: row.answer,
-        createdAt: row.createdAt,
-        asker:
-          row.askerUsername && row.askerName !== null
-            ? new Person({ username: row.askerUsername, name: row.askerName, image: row.askerImage })
-            : null,
-      }),
-  );
+
+  // The limit can cut a thread in half, so the threads it reached are read whole.
+  let rows = recent;
+  const threadIds = [...new Set(recent.flatMap((row) => row.threadId ?? []))];
+  if (recent.length === ASK_QUESTIONS_LIST_LIMIT && threadIds.length > 0) {
+    const whole = yield* select()
+      .where(and(kept, inArray(AskQuestions.threadId, threadIds)))
+      .orderBy(...newestFirst)
+      .pipe(orDieOnDbError);
+    const seen = new Set(recent.map((row) => row.id));
+    rows = [...recent, ...whole.filter((row) => !seen.has(row.id))];
+  }
+
+  return groupAskThreads(rows).map(({ id, rows: thread }) => {
+    const [first] = thread;
+    return new AskConversation({
+      id,
+      asker:
+        first?.askerUsername && first.askerName !== null
+          ? new Person({ username: first.askerUsername, name: first.askerName, image: first.askerImage })
+          : null,
+      exchanges: thread.map(({ id, question, answer, createdAt }) => ({ id, question, answer, createdAt })),
+    });
+  });
 });
 
 export const getAskPage = Effect.fn("getAskPage")(function* (viewerId: string | null, input: UsernameRef) {
@@ -268,6 +285,7 @@ export const recordAsk = Effect.fn("recordAsk")(function* (
   visitorUserId: string | null,
   question: string,
   answer: string,
+  threadId: string | null,
 ) {
   const db = yield* Database;
   const owner = yield* findOwner(db, username);
@@ -293,6 +311,7 @@ export const recordAsk = Effect.fn("recordAsk")(function* (
         id,
         userId: owner.id,
         askerId: visitorUserId,
+        threadId,
         question: cleanQuestion,
         answer: answer.slice(0, ASK_ANSWER_MAX_LENGTH),
       });

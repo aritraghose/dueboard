@@ -189,8 +189,8 @@ export class AskAgentBase extends Agent<AskEnv> {
         `DELETE FROM ask_exchanges WHERE id NOT IN (SELECT id FROM ask_exchanges ORDER BY created_at DESC LIMIT ?)`,
         ASK_THREAD_MAX,
       );
-      await this.env.ASK.record(pair.username, visitorUserId, question, answer).catch((error: unknown) =>
-        console.error("Ask record failed", error),
+      await this.env.ASK.record(pair.username, visitorUserId, question, answer, this.threadId()).catch(
+        (error: unknown) => console.error("Ask record failed", error),
       );
       return { ok: true, exchange };
     } finally {
@@ -225,6 +225,15 @@ export class AskAgentBase extends Agent<AskEnv> {
       )
       .toArray()
       .map((row) => ({ id: row.id, question: row.question, answer: row.answer, createdAt: row.created_at }));
+  }
+
+  /** Names this visit in the owner's question log. It goes when the visit expires, so a later one starts a new thread. */
+  private threadId(): string {
+    const existing = this.meta("thread");
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    this.setMeta("thread", id);
+    return id;
   }
 
   private get verified() {

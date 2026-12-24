@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { type AskGateInput, askGate, askRetentionCutoff, cleanAskText, documentText } from "./ask-rules.ts";
+import {
+  type AskGateInput,
+  askGate,
+  askRetentionCutoff,
+  cleanAskText,
+  documentText,
+  groupAskThreads,
+} from "./ask-rules.ts";
 
 const open: AskGateInput = {
   found: true,
@@ -11,6 +18,43 @@ const open: AskGateInput = {
   poolCap: 50,
   visitorQuotaFits: true,
 };
+
+describe("groupAskThreads", () => {
+  const row = (id: string, minutesAgo: number, threadId: string | null, askerId: string | null = null) => ({
+    id,
+    threadId,
+    askerId,
+    createdAt: new Date(Date.UTC(2026, 0, 10, 12) - minutesAgo * 60_000),
+  });
+  const shape = (rows: Parameters<typeof groupAskThreads>[0]) =>
+    groupAskThreads(rows).map((thread) => thread.rows.map((entry) => entry.id));
+
+  test("keeps overlapping visits apart, latest activity first, each oldest first", () => {
+    expect(shape([row("a2", 0, "a"), row("b2", 1, "b"), row("a1", 2, "a"), row("b1", 3, "b")])).toEqual([
+      ["a1", "a2"],
+      ["b1", "b2"],
+    ]);
+  });
+
+  test("starts a new thread for the same person's later visit", () => {
+    expect(shape([row("2", 0, "b", "bea"), row("1", 5, "a", "bea")])).toEqual([["2"], ["1"]]);
+  });
+
+  test("joins older rows without a thread by signed-in visitor and visit", () => {
+    expect(
+      shape([
+        row("4", 0, null, "bea"),
+        row("3", 40, null, "bea"),
+        row("2", 90, null, "bea"),
+        row("1", 150, null, "bea"),
+      ]),
+    ).toEqual([["2", "3", "4"], ["1"]]);
+  });
+
+  test("never joins logged-out rows without a thread", () => {
+    expect(shape([row("2", 0, null), row("1", 1, null)])).toEqual([["2"], ["1"]]);
+  });
+});
 
 describe("askGate", () => {
   test("lets a question through when everything allows it", () => {

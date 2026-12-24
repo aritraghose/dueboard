@@ -419,10 +419,10 @@ export const apiHandlers = ApiRpcs.of({
       const user = yield* CurrentUser;
       return yield* AskService.deleteAskDocument(user.id, input);
     }),
-  ListAskQuestions: () =>
+  ListAskConversations: () =>
     Effect.gen(function* () {
       const user = yield* CurrentUser;
-      return yield* AskService.listAskQuestions(user.id);
+      return yield* AskService.listAskConversations(user.id);
     }),
   GetAskPage: (input) =>
     Effect.gen(function* () {

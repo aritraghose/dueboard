@@ -7,7 +7,7 @@ import {
   ASK_MONTHLY_ANSWER_CAP_MAX,
   ASK_QUESTION_RETENTION_DAYS,
   ASK_SHARED_CONTEXT_MAX_LENGTH,
-  type AskQuestion,
+  type AskConversation,
   type AskSettings,
   type AskSettingsPatch,
   isFamilyAvailable,
@@ -28,9 +28,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import * as Exit from "effect/Exit";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { ExternalLink, FileText, FileUp, Trash2, UserRound } from "lucide-react";
+import { ChevronRight, ExternalLink, FileText, FileUp, Trash2, UserRound } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { AskTranscript } from "@/components/ask-thread";
 import { LoadingRows } from "@/components/loading-rows";
 import { Page, PageHeader } from "@/components/page";
 import { PeopleList, PeopleLoadFailed, statusOf } from "@/components/people-lists";
@@ -54,6 +55,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -66,7 +68,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { resetLine, useAiUsage } from "@/hooks/use-ai-usage";
 import {
-  askQuestionsAtom,
+  askConversationsAtom,
   askSettingsAtom,
   CONVERT_ERROR,
   useAskDocuments,
@@ -812,7 +814,7 @@ function AskPageSettings() {
         </Panel>
       )}
       {settings && <AskPool settings={settings} saving={saving} save={save} />}
-      <AskQuestions />
+      <AskConversations />
     </div>
   );
 }
@@ -1145,50 +1147,52 @@ function AskPool({ settings, saving, save }: { settings: AskSettings; saving: st
 const askedAt = (date: Date) =>
   date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-function AskQuestions() {
-  const result = useAtomValue(askQuestionsAtom);
-  const questions = AsyncResult.isSuccess(result) ? result.value : undefined;
+function AskConversations() {
+  const result = useAtomValue(askConversationsAtom);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const conversations = AsyncResult.isSuccess(result) ? result.value : undefined;
   const mounted = useMounted();
   return (
     <Panel className="divide-y-0">
       <div className="flex flex-col gap-0.5 py-4">
-        <h2 id="ask-questions" className="font-medium">
-          Recent questions
+        <h2 id="ask-conversations" className="font-medium">
+          Recent conversations
         </h2>
         <p className="text-sm text-muted-foreground">
-          What people asked and what Tometo answered, kept for {ASK_QUESTION_RETENTION_DAYS} days. If she said she
-          didn't know, add the answer above.
+          What people asked Tometo, kept for {ASK_QUESTION_RETENTION_DAYS} days. If she said she didn't know, add the
+          answer above.
         </p>
       </div>
-      {!questions ? (
+      {!conversations ? (
         AsyncResult.isFailure(result) && mounted ? (
-          <p className="pb-5 text-sm text-muted-foreground">Couldn't load your questions. Reload to try again.</p>
+          <p className="pb-5 text-sm text-muted-foreground">Couldn't load your conversations. Reload to try again.</p>
         ) : (
-          <ul aria-label="Loading questions" className="flex flex-col gap-3 pb-5">
-            {[0, 1].map((card) => (
+          <ul aria-label="Loading conversations" className="flex flex-col gap-2 pb-5">
+            {[0, 1].map((row) => (
               <li
-                key={card}
-                className="flex flex-col gap-3 rounded-xl border border-bubble-tibo-border/70 bg-bubble-tibo/60 p-4"
+                key={row}
+                className="flex items-center gap-3 rounded-xl border border-bubble-tibo-border/70 bg-bubble-tibo/60 p-3"
               >
-                <div className="flex items-center gap-2.5">
-                  <Skeleton className="size-8 rounded-full" />
-                  <div className="flex flex-1 flex-col gap-1.5">
-                    <Skeleton className="h-3.5 w-32" />
-                    <Skeleton className="h-3 w-20" />
-                  </div>
+                <Skeleton className="size-9 rounded-full" />
+                <div className="flex flex-1 flex-col gap-1.5">
+                  <Skeleton className="h-3.5 w-32" />
+                  <Skeleton className="h-3.5 w-4/5" />
                 </div>
-                <Skeleton className="h-4 w-4/5" />
-                <Skeleton className="h-12 w-full rounded-lg" />
               </li>
             ))}
           </ul>
         )
-      ) : questions.length === 0 ? (
+      ) : conversations.length === 0 ? (
         <p className="pb-5 text-sm text-muted-foreground">No questions yet. Share your Ask page link to get some.</p>
       ) : (
-        <ul aria-labelledby="ask-questions" className="flex flex-col gap-3 pb-5">
-          {questions.map((question) => (
-            <AskQuestionCard key={question.id} question={question} />
+        <ul aria-labelledby="ask-conversations" className="flex flex-col gap-2 pb-5">
+          {conversations.map((conversation) => (
+            <AskConversationRow
+              key={conversation.id}
+              conversation={conversation}
+              open={conversation.id === openId}
+              onOpenChange={(open) => setOpenId(open ? conversation.id : null)}
+            />
           ))}
         </ul>
       )}
@@ -1196,57 +1200,79 @@ function AskQuestions() {
   );
 }
 
-function AskQuestionCard({ question }: { question: AskQuestion }) {
-  const [open, setOpen] = useState(false);
-  const { asker } = question;
-  const long = question.answer.length > 180;
+function AskConversationRow({
+  conversation: { asker, exchanges },
+  open,
+  onOpenChange,
+}: {
+  conversation: AskConversation;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const first = exchanges[0];
+  const last = exchanges.at(-1);
+  if (!first || !last) return null;
+  const name = asker?.name ?? "Logged-out visitor";
+  const count = exchanges.length === 1 ? "1 question" : `${exchanges.length} questions`;
   return (
-    <li className="flex flex-col gap-3 rounded-xl border border-bubble-tibo-border/70 bg-bubble-tibo/60 p-4 shadow-sm">
-      <div className="flex items-center gap-2.5">
-        {asker ? (
-          <Link
-            to="/@{$username}"
-            params={{ username: asker.username }}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <PersonAvatar person={asker} className="size-8 ring-2 ring-bubble-tibo-border" />
-            <span className="flex min-w-0 flex-col leading-tight">
-              <span className="truncate text-sm font-semibold">{asker.name}</span>
-              <span className="truncate text-xs text-muted-foreground">@{asker.username}</span>
+    <li>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogTrigger className="flex w-full items-center gap-3 rounded-xl border border-bubble-tibo-border/70 bg-bubble-tibo/60 p-3 text-left shadow-sm transition-colors outline-none hover:bg-bubble-tibo focus-visible:ring-2 focus-visible:ring-ring">
+          <AskerAvatar asker={asker} />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span className="truncate text-sm font-semibold">{name}</span>
+              {asker && <span className="truncate text-xs text-muted-foreground">@{asker.username}</span>}
             </span>
-          </Link>
-        ) : (
-          <span className="flex min-w-0 flex-1 items-center gap-2.5">
-            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-tibo-soft text-tibo-foreground">
-              <UserRound aria-hidden="true" className="size-4" />
+            <span className="truncate text-sm text-foreground/80">{first.question}</span>
+            <span className="flex justify-between gap-3 text-xs text-muted-foreground">
+              <span>{count}</span>
+              <time dateTime={last.createdAt.toISOString()} className="shrink-0 whitespace-nowrap">
+                {askedAt(last.createdAt)}
+              </time>
             </span>
-            <span className="truncate text-sm font-semibold">Logged-out user</span>
           </span>
-        )}
-        <time
-          dateTime={question.createdAt.toISOString()}
-          className="shrink-0 text-xs whitespace-nowrap text-muted-foreground"
-        >
-          {askedAt(question.createdAt)}
-        </time>
-      </div>
-      <p className="text-sm font-medium whitespace-pre-wrap">{question.question}</p>
-      <div className="rounded-lg border-l-[3px] border-tibo-live/60 bg-tibo-soft/60 px-3 py-2.5">
-        <p className={cn("text-sm whitespace-pre-wrap text-foreground/80", !open && long && "line-clamp-3")}>
-          {question.answer}
-        </p>
-        {long && (
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() => setOpen((was) => !was)}
-            className="mt-1 rounded-sm text-xs font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {open ? "Show less" : "Show the whole answer"}
-          </button>
-        )}
-      </div>
+          <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        </DialogTrigger>
+        <DialogContent className="flex max-h-[min(85dvh,44rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+          <DialogHeader className="flex-row items-center gap-3 border-b p-4 pr-12">
+            <AskerAvatar asker={asker} />
+            <div className="flex min-w-0 flex-col gap-1">
+              <DialogTitle className="flex min-w-0 items-baseline gap-1.5 leading-tight">
+                {asker ? (
+                  <Link
+                    to="/@{$username}"
+                    params={{ username: asker.username }}
+                    className="flex min-w-0 items-baseline gap-1.5 rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span className="truncate">{name}</span>
+                    <span className="truncate text-xs font-normal text-muted-foreground">@{asker.username}</span>
+                  </Link>
+                ) : (
+                  name
+                )}
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                {count}, {askedAt(first.createdAt)}
+              </DialogDescription>
+            </div>
+          </DialogHeader>
+          <AskTranscript
+            exchanges={exchanges}
+            className="min-h-0 flex-1 px-4 py-5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        </DialogContent>
+      </Dialog>
     </li>
+  );
+}
+
+function AskerAvatar({ asker }: { asker: AskConversation["asker"] }) {
+  if (asker) return <PersonAvatar person={asker} className="ring-2 ring-bubble-tibo-border" />;
+  return (
+    <span className="grid size-9 shrink-0 place-items-center rounded-full bg-tibo-soft text-tibo-foreground">
+      <UserRound aria-hidden="true" className="size-4" />
+    </span>
   );
 }
 

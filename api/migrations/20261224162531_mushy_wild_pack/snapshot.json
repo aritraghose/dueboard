@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ca586ba6-515a-446f-b40a-4755d647c27f",
+  "prevIds": [
+    "52f150f1-a2b3-4247-acb5-181fb3c957bf"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ask_questions",
+        "thread_id"
+      ],
+      "writes": [
+        "s|col|public.ask_questions.thread_id",
+        "n|col|public.ask_questions.thread_id",
+        "e|col|public.ask_questions.thread_id"
+      ],
+      "reads": [
+        "n|tbl|public.ask_questions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ask_questions",
+        "name": "thread_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

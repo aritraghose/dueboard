@@ -1166,7 +1166,7 @@ const handlers: Handlers = {
     ask = new AskSettings({ ...ask, documents: ask.documents.filter((document) => document.id !== id) });
     return ask;
   },
-  ListAskQuestions: () => [],
+  ListAskConversations: () => [],
 };
 
 /** Answers one call, or throws the same error the API would send. */

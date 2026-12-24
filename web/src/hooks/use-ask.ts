@@ -25,7 +25,7 @@ export const askPageAtom = Atom.family((username: string) =>
 );
 
 export const askSettingsAtom = ApiClient.query("GetAskSettings", undefined, { reactivityKeys: ASK });
-export const askQuestionsAtom = ApiClient.query("ListAskQuestions", undefined, { reactivityKeys: ASK });
+export const askConversationsAtom = ApiClient.query("ListAskConversations", undefined, { reactivityKeys: ASK });
 
 export function useUpdateAskSettings() {
   const run = useRun();

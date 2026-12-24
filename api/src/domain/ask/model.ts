@@ -48,12 +48,18 @@ export class AskSettings extends Schema.Class<AskSettings>("AskSettings")({
   documents: Schema.Array(AskDocument),
 }) {}
 
-export class AskQuestion extends Schema.Class<AskQuestion>("AskQuestion")({
+/** One visitor's questions from one visit, oldest first. */
+export class AskConversation extends Schema.Class<AskConversation>("AskConversation")({
   id: Schema.String,
-  question: Schema.String,
-  answer: Schema.String,
   asker: Schema.NullOr(Person),
-  createdAt: Schema.Date,
+  exchanges: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      question: Schema.String,
+      answer: Schema.String,
+      createdAt: Schema.Date,
+    }),
+  ),
 }) {}
 
 export class AskPage extends Schema.Class<AskPage>("AskPage")({

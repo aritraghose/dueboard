@@ -219,6 +219,29 @@ function AskMessages({ exchanges, pending }: { exchanges: readonly AskExchange[]
   );
 }
 
+/** A finished conversation, read-only, for the owner's question log. */
+export function AskTranscript({
+  exchanges,
+  className,
+}: {
+  exchanges: readonly Pick<AskExchange, "id" | "question" | "answer">[];
+  className?: string;
+}) {
+  return (
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need focus here to scroll
+    <section tabIndex={0} aria-label="Conversation" className={cn("scrollbar-thin overflow-y-auto", className)}>
+      <ol className="flex flex-col gap-4">
+        {exchanges.map((exchange) => (
+          <li key={exchange.id} className="flex flex-col gap-4">
+            <Question text={exchange.question} />
+            <Answer text={exchange.answer} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 function Question({ text, sending = false }: { text: string; sending?: boolean }) {
   return (
     <Message align="end" className={cn("items-end", sending && "opacity-60")}>

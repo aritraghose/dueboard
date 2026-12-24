@@ -1,0 +1,1 @@
+ALTER TABLE "ask_questions" ADD COLUMN "thread_id" text;

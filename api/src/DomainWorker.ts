@@ -236,16 +236,23 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             Effect.orDie,
           ),
         ),
-      askRecord: (username: string, visitorUserId: string | null, question: string, answer: string) =>
+      askRecord: (
+        username: string,
+        visitorUserId: string | null,
+        question: string,
+        answer: string,
+        threadId?: string,
+      ) =>
         exec(
           Effect.all({
             username: Schema.decodeUnknownEffect(AskUsername)(username),
             visitor: Schema.decodeUnknownEffect(AskVisitor)(visitorUserId),
             question: Schema.decodeUnknownEffect(AskQuestionText)(question),
             answer: Schema.decodeUnknownEffect(AskAnswerText)(answer),
+            thread: Schema.decodeUnknownEffect(Schema.NullOr(Id))(threadId ?? null),
           }).pipe(
-            Effect.flatMap(({ username, visitor, question, answer }) =>
-              AskService.recordAsk(username, visitor, question, answer),
+            Effect.flatMap(({ username, visitor, question, answer, thread }) =>
+              AskService.recordAsk(username, visitor, question, answer, thread),
             ),
             Effect.as({ ok: true as const }),
             Effect.orDie,
