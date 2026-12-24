@@ -275,4 +275,4 @@ export class AskAgentBase extends Agent<AskEnv> {
 const clean = (text: string) => text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
 
 const refusalStatus = (error: AskRefusal) =>
-  ({ off: 404, unavailable: 503, quota: 429, limited: 429, verify: 403, invalid: 400, busy: 409 })[error];
+  ({ off: 404, unavailable: 503, limited: 429, verify: 403, invalid: 400, busy: 409 })[error];

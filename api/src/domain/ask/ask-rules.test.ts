@@ -16,7 +16,6 @@ const open: AskGateInput = {
   visitor: "anon",
   poolUsed: 0,
   poolCap: 50,
-  visitorQuotaFits: true,
 };
 
 describe("groupAskThreads", () => {
@@ -68,9 +67,8 @@ describe("askGate", () => {
     expect(askGate({ ...open, visitor: "user", blocked: true })).toBe("off");
   });
 
-  test("the owner can preview their page, even while it's off, on their own quota", () => {
+  test("the owner can preview their page, even while it's off", () => {
     expect(askGate({ ...open, visitor: "user", self: true, enabled: false })).toBe("ok");
-    expect(askGate({ ...open, visitor: "user", self: true, visitorQuotaFits: false })).toBe("quota");
   });
 
   test("logged-out visitors draw on the owner's pool", () => {
@@ -79,18 +77,13 @@ describe("askGate", () => {
     expect(askGate({ ...open, poolUsed: 3, poolCap: 3 })).toBe("unavailable");
   });
 
-  test("signed-in visitors pay from their own quota, whatever the pool says", () => {
+  test("signed-in visitors never draw on the pool", () => {
     expect(askGate({ ...open, visitor: "user", poolUsed: 50 })).toBe("ok");
-    expect(askGate({ ...open, visitor: "user", visitorQuotaFits: false })).toBe("quota");
-  });
-
-  test("an out-of-quota logged-out check is ignored", () => {
-    expect(askGate({ ...open, visitorQuotaFits: false })).toBe("ok");
   });
 
   test("says off before anything else, so a disabled page never hints at usage", () => {
     expect(askGate({ ...open, enabled: false, poolUsed: 99 })).toBe("off");
-    expect(askGate({ ...open, enabled: false, visitor: "user", visitorQuotaFits: false })).toBe("off");
+    expect(askGate({ ...open, enabled: false, visitor: "user", poolUsed: 99 })).toBe("off");
   });
 });
 

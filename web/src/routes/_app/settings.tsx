@@ -1097,7 +1097,7 @@ function AskPool({ settings, saving, save }: { settings: AskSettings; saving: st
       <Row
         id="ask-pool"
         title="Answers for logged-out visitors"
-        description="People who aren't signed in share this many answers each month. They don't use your own AI requests. Signed-in visitors use theirs."
+        description="People who aren't signed in share this many answers each month. Signed-in visitors don't count here, and nobody's Ask questions use their AI requests."
       >
         <div className="flex flex-col gap-2">
           <Select

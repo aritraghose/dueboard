@@ -41,7 +41,7 @@ export interface AskVerifyResponse {
   readonly verified: boolean;
 }
 
-export type AskRefusal = "off" | "unavailable" | "quota" | "limited" | "verify" | "invalid" | "busy";
+export type AskRefusal = "off" | "unavailable" | "limited" | "verify" | "invalid" | "busy";
 
 export type AskResponse =
   | { readonly ok: true; readonly exchange: AskExchange }

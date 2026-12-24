@@ -8,14 +8,13 @@ export interface AskGateInput {
   readonly visitor: "user" | "anon";
   readonly poolUsed: number;
   readonly poolCap: number;
-  readonly visitorQuotaFits: boolean;
 }
 
-export type AskGate = "ok" | "off" | "unavailable" | "quota";
+export type AskGate = "ok" | "off" | "unavailable";
 
 export const askGate = (input: AskGateInput): AskGate => {
   if (!input.found || input.blocked || !(input.enabled || input.self)) return "off";
-  if (input.visitor === "user") return input.visitorQuotaFits ? "ok" : "quota";
+  if (input.visitor === "user") return "ok";
   return input.poolUsed < input.poolCap ? "ok" : "unavailable";
 };
 

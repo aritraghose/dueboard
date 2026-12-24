@@ -12,8 +12,6 @@ export const ASK_DOCUMENT_MAX_BYTES = 4 * 1024 * 1024;
 export const ASK_QUESTION_MAX_LENGTH = 500;
 export const ASK_ANSWER_MAX_LENGTH = 2000;
 
-export const ASK_UNITS_PER_ANSWER = 2;
-
 export const ASK_QUESTION_RETENTION_DAYS = 30;
 export const ASK_QUESTIONS_LIST_LIMIT = 100;
 

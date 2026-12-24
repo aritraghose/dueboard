@@ -75,13 +75,13 @@ Tibo is a friend who lives in the app: quirky, a little overconfident and funny,
 Turn on a public page at `/@username/ask` where anyone can ask questions about you, and **Tometo**, your spokesperson, answers for you. She's warm, fun and protective of you, and she answers only from what you give her: your instructions, the context you share, and up to two PDFs, such as your CV. Before anything is saved, you can read and edit the text taken from each PDF. When she doesn't know an answer, she says so and suggests reaching out to you directly, rather than guessing.
 
 - Tometo is separate from Tibo. She can't see your chat with Tibo, your memories or your plan.
-- People who are signed in use their own AI messages to ask. People who aren't use a monthly pool you set, from 1 to 50 answers.
+- Asking never uses anyone's AI messages. People who aren't signed in share a monthly pool you set, from 1 to 50 answers.
 - You can read the questions people asked in Settings for 30 days, and visitors are told that.
 - Visitors pass a quick bot check when they open the page. The page is off until you turn it on.
 
 ## AI usage
 
-Each account gets **150 AI messages a month**. A message is one reply from Tibo, however many chat bubbles it uses, or one Tibo check-in, or one Ask-page answer. A picture Tibo makes costs one more message. Each turn caused by a passed note costs half a message to each person. Background work, such as remembering and summarizing, is free. When you reach the limit, the chat box closes until the next month.
+Each account gets **150 AI messages a month**. A message is one reply from Tibo, however many chat bubbles it uses, or one Tibo check-in. A picture Tibo makes costs one more message. Each turn caused by a passed note costs half a message to each person. Background work, such as remembering and summarizing, is free, and so are Ask-page answers. When you reach the limit, the chat box closes until the next month.
 
 ## Your account
 

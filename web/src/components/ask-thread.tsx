@@ -110,9 +110,9 @@ export function AskThread({
           <p className="px-1 text-center text-[0.6875rem] text-muted-foreground">
             {page.self
               ? page.enabled
-                ? "Your Ask page, as visitors see it. Your test questions use your own requests."
-                : "Your Ask page is off, so only you can see it. Your test questions use your own requests."
-              : `Tometo is an AI answering for ${firstName(person)} from what they shared. It can be wrong. ${firstName(person)} can read your questions.${signedIn ? " Each answer uses one of your requests." : ""}`}
+                ? "Your Ask page, as visitors see it. Test questions don't use your AI requests."
+                : "Your Ask page is off, so only you can see it. Test questions don't use your AI requests."
+              : `Tometo is an AI answering for ${firstName(person)} from what they shared. It can be wrong. ${firstName(person)} can read your questions.`}
           </p>
         </div>
       </MessageScrollerProvider>
@@ -125,7 +125,6 @@ const firstName = (person: Person) => person.name.trim().split(/\s+/)[0] || `@${
 const ERROR_LINE: Record<Exclude<AskError, "verify">, string> = {
   off: "This Ask page isn't available right now.",
   unavailable: "Answers are unavailable right now. Try again later.",
-  quota: "You've used your AI requests for this month. They come back when your month resets.",
   limited: "You've asked a lot in a short time. Try again later.",
   invalid: `Write a question of up to ${ASK_QUESTION_MAX_LENGTH} characters.`,
   busy: "Still answering your last question.",

@@ -14,7 +14,7 @@ import { Database, type Executor, newId, orDieOnDbError, transaction } from "../
 import { decodeInput, InvalidInput, UserNotFound } from "../core/model.ts";
 import { Person, UsernameRef } from "../social/model.ts";
 import { normalizeUsername } from "../social/social-rules.ts";
-import { canSpend, charge, timeZoneOf } from "../usage/usage.ts";
+import { timeZoneOf } from "../usage/usage.ts";
 import { nextResetAt, periodOf } from "../usage/usage-rules.ts";
 import {
   ASK_ANSWER_MAX_LENGTH,
@@ -22,7 +22,6 @@ import {
   ASK_MONTHLY_ANSWER_CAP_DEFAULT,
   ASK_QUESTION_MAX_LENGTH,
   ASK_QUESTIONS_LIST_LIMIT,
-  ASK_UNITS_PER_ANSWER,
 } from "./ask-constants.ts";
 import { type AskGate, askGate, askRetentionCutoff, cleanAskText, groupAskThreads } from "./ask-rules.ts";
 import {
@@ -263,7 +262,6 @@ export const prepareAsk = Effect.fn("prepareAsk")(function* (username: string, v
     visitor: signedIn ? "user" : "anon",
     poolUsed: signedIn ? 0 : (yield* answersThisMonth(db, owner.id, new Date())).answers,
     poolCap: row?.monthlyAnswerCap ?? ASK_MONTHLY_ANSWER_CAP_DEFAULT,
-    visitorQuotaFits: visitorUserId !== null ? yield* canSpend(visitorUserId, ASK_UNITS_PER_ANSWER) : true,
   });
   if (gate !== "ok") return { ok: false, gate } as AskPrepared;
   const documents = yield* documentsOf(db, owner.id);
@@ -293,9 +291,8 @@ export const recordAsk = Effect.fn("recordAsk")(function* (
   const id = newId();
   yield* transaction(db, (tx) =>
     Effect.gen(function* () {
-      if (visitorUserId !== null) {
-        yield* charge(tx, visitorUserId, ASK_UNITS_PER_ANSWER, "ask_answer", id);
-      } else {
+      // Ask answers never touch anyone's AI allowance. Logged-out ones count against the owner's Ask pool.
+      if (visitorUserId === null) {
         const timeZone = yield* timeZoneOf(tx, owner.id);
         yield* tx
           .insert(AskUsage)
