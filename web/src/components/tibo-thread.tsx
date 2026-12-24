@@ -29,6 +29,7 @@ import {
   XIcon,
 } from "lucide-react";
 import * as React from "react";
+import { CharacterLoading } from "@/components/character-loading";
 import { Markdown } from "@/components/markdown";
 import {
   AttachButton,
@@ -104,10 +105,7 @@ export function TiboThread({
           <ThreadHeader thread={thread} headerEnd={headerEnd} onTiboClick={onTiboClick} tiboExpanded={tiboExpanded} />
           <div className="min-h-0 flex-1">
             {!thread.loaded ? (
-              <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-                <Spinner />
-                Loading your chat…
-              </div>
+              <CharacterLoading character="tibo" label="Finding where we left off…" className="pt-24" />
             ) : thread.messages.length === 0 && thread.pending.length === 0 ? (
               <ThreadEmpty canSend={thread.connected && !thread.limitReached} send={store.send} />
             ) : (

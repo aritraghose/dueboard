@@ -31,6 +31,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ExternalLink, FileText, FileUp, Trash2, UserRound } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { LoadingRows } from "@/components/loading-rows";
 import { Page, PageHeader } from "@/components/page";
 import { PeopleList, PeopleLoadFailed, statusOf } from "@/components/people-lists";
 import { PersonAvatar } from "@/components/person-avatar";
@@ -807,7 +808,7 @@ function AskPageSettings() {
         <AskWriting settings={settings} saving={saving} save={save} />
       ) : (
         <Panel>
-          <p className="py-4 text-sm text-muted-foreground">Loading…</p>
+          <LoadingRows className="py-2" />
         </Panel>
       )}
       {settings && <AskPool settings={settings} saving={saving} save={save} />}

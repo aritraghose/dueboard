@@ -3,6 +3,7 @@ import { ASK_QUESTION_MAX_LENGTH, type AskPage, type Person } from "@dueboard/ap
 import { Link } from "@tanstack/react-router";
 import { SendIcon, UserRoundIcon } from "lucide-react";
 import * as React from "react";
+import { CharacterLoading } from "@/components/character-loading";
 import { Markdown } from "@/components/markdown";
 import { TometoMark } from "@/components/tometo-mark";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -18,7 +19,6 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
-import { Spinner } from "@/components/ui/spinner";
 import { type AskError, useAskThread } from "@/hooks/use-ask";
 import { loadTurnstile, type TurnstileApi } from "@/lib/turnstile";
 import { cn } from "@/lib/utils";
@@ -81,10 +81,7 @@ export function AskThread({
         <AskHeader person={person} typing={pending !== null} headerEnd={headerEnd} />
         <div className="min-h-0 flex-1">
           {state.status === "loading" ? (
-            <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Spinner />
-              Loading…
-            </div>
+            <CharacterLoading character="tometo" label="Finding your questions…" className="pt-24" />
           ) : state.status === "failed" ? (
             <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
               Couldn't load your questions. Reload the page to try again.

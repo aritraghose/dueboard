@@ -1,21 +1,17 @@
 import { ClientOnly, createFileRoute } from "@tanstack/react-router";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import * as React from "react";
+import { CharacterLoading } from "@/components/character-loading";
 import { NotificationsButton } from "@/components/notifications-button";
 import { TiboThread } from "@/components/tibo-thread";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 
 const TiboSide = React.lazy(() => import("@/components/tibo-side").then((module) => ({ default: module.TiboSide })));
 
 function SideLoading() {
-  return (
-    <div className="flex flex-1 items-center justify-center">
-      <Spinner />
-    </div>
-  );
+  return <CharacterLoading character="tibo" label="Checking what Tibo's up to…" />;
 }
 
 export const Route = createFileRoute("/_app/inbox")({

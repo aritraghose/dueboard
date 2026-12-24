@@ -317,6 +317,35 @@
       opacity: 1;
     }
   }
+  /* A pane loading: three boxes get ticked in turn (400ms apart), and the character hops at each tick. */
+  --animate-loading-tick: loading-tick 2.4s step-end infinite backwards;
+  @keyframes loading-tick {
+    0% {
+      opacity: 0;
+    }
+    12.5% {
+      opacity: 1;
+    }
+    75%,
+    100% {
+      opacity: 0;
+    }
+  }
+  --animate-loading-hop: loading-hop 2.4s step-end infinite;
+  @keyframes loading-hop {
+    0%,
+    18.5%,
+    35.2%,
+    51.9%,
+    100% {
+      transform: translateY(0);
+    }
+    12.5%,
+    29.2%,
+    45.9% {
+      transform: translateY(-5px);
+    }
+  }
   /* Waits a moment before showing, so a quick load never flashes placeholders. */
   --animate-skeleton: skeleton-in 400ms ease-out 150ms both;
   @keyframes skeleton-in {

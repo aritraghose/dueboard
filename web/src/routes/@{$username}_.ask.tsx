@@ -6,11 +6,11 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { MessageCircleQuestionIcon, UserRoundXIcon } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { AskThread, HeaderPill, ProfileButton } from "@/components/ask-thread";
+import { CharacterLoading } from "@/components/character-loading";
 import { NotificationsButton } from "@/components/notifications-button";
 import { PageEmpty } from "@/components/page";
 import { PublicFrame } from "@/components/public-frame";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import { askPageAtom } from "@/hooks/use-ask";
 import { useMounted } from "@/hooks/use-mounted";
 import { useSocialActions } from "@/hooks/use-social";
@@ -125,9 +125,9 @@ function AskView({ username, signedIn, height }: { username: string; signedIn: b
             }
           />
         ) : (
-          <div className={`${height} flex items-center justify-center gap-2 text-sm text-muted-foreground`}>
-            <Spinner />
-            Loading…
+          // Padded like the thread's header and composer, so Tometo stays put when it takes over.
+          <div className={`${height} flex min-h-96 flex-col pb-23`}>
+            <CharacterLoading character="tometo" label="Finding your questions…" className="pt-24" />
           </div>
         )}
       </ClientOnly>

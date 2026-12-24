@@ -1,10 +1,10 @@
 import { ClientOnly, useRouterState } from "@tanstack/react-router";
 import { type LucideIcon, XIcon } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { CharacterLoading } from "@/components/character-loading";
 import { TiboMark } from "@/components/tibo-mark";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSuppressTiboUnread } from "@/hooks/use-notifications";
 import { TiboContext, useTibo, useTiboReplying, useTiboUnread } from "@/hooks/use-tibo";
@@ -161,8 +161,8 @@ function TiboSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
 
 function PanelLoading() {
   return (
-    <div className="flex flex-1 items-center justify-center">
-      <Spinner />
+    <div className="flex min-h-0 flex-1 flex-col pb-23">
+      <CharacterLoading character="tibo" label="Finding where we left off…" className="pt-24" />
     </div>
   );
 }
