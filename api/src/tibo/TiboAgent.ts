@@ -1632,7 +1632,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           const action = this.actions.get(actionId);
           if (action) confirmed.set(actionId, await this.runConfirmed(action, before, log, resumable));
         } else if (turn.kind === "relay") {
-          if (resumable && !this.thread.saidIn(turn.id)) await this.relayTurn(turn.payload as RelayTurn, turn.id);
+          await this.relayTurn(turn.payload as RelayTurn, turn.id, resumable);
         } else if (resumable && turn.stage === "running") await this.turn(turn, confirmed);
         else {
           await this.wrapUp(turn, confirmed);
@@ -1774,6 +1774,8 @@ export class TiboAgent extends Agent<AgentEnv> {
     saving?: {
       readonly log: TurnLog;
       readonly refs: MemoryRefs;
+      /** Said when a turn that isn't an answer breaks off, in place of asking the user to try again. */
+      readonly fallback?: string;
     },
   ): Promise<boolean> {
     const log = saving?.log;
@@ -1966,6 +1968,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         ledger,
         log,
         reacted: () => reacted,
+        fallback: saving?.fallback,
       });
     } finally {
       await produce;
@@ -1984,6 +1987,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       readonly ledger: TurnLedger;
       readonly log: TurnLog | undefined;
       readonly reacted?: () => boolean;
+      readonly fallback?: string | undefined;
     },
   ): Promise<boolean> {
     const { turnId, model, answering, ledger, log } = turn;
@@ -2019,6 +2023,10 @@ export class TiboAgent extends Agent<AgentEnv> {
             console.error("Tibo reply cut short", next.error);
             if (answering) {
               excuse(made ? QUIET_BUBBLES.cutShort : QUIET_BUBBLES.brokeOff);
+              continue;
+            }
+            if (turn.fallback) {
+              excuse(turn.fallback);
               continue;
             }
           }
@@ -2595,16 +2603,18 @@ export class TiboAgent extends Agent<AgentEnv> {
     void job.catch((error: unknown) => console.error("Tibo relay turn failed", payload, error));
   }
 
-  private async relayTurn(payload: RelayTurn, turnId: string = crypto.randomUUID()): Promise<void> {
+  private async relayTurn(payload: RelayTurn, turnId: string = crypto.randomUUID(), useModel = true): Promise<void> {
     const log = this.journal.open(turnId, "relay", payload);
     try {
-      await this.sayRelay(payload, turnId);
+      // Said with a fixed line, which isn't in the log.
+      if (!log.begun && this.thread.saidIn(turnId)) return;
+      await this.sayRelay(payload, turnId, log, useModel);
     } finally {
       log.close();
     }
   }
 
-  private async sayRelay({ relayId, kind }: RelayTurn, turnId: string): Promise<void> {
+  private async sayRelay({ relayId, kind }: RelayTurn, turnId: string, log: TurnLog, useModel: boolean): Promise<void> {
     const got = await relayClient(this.env.DOMAIN, this.name).get(relayId);
     if (!got.ok) return;
     const relay = got.value;
@@ -2614,7 +2624,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         : kind === "outcome"
           ? relay.direction === "out" && (relay.status === "answered" || relay.status === "declined")
           : relay.direction === "out" && relay.status === "expired";
-    if (!due) return;
+    if (!due && !log.begun) return;
     const act = this.activity.start({
       kind: "relay",
       label:
@@ -2631,7 +2641,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       }
       const fallback = kind === "deliver" ? deliveryFallback(relay) : outcomeFallback(relay);
       const usage = usageClient(this.env.DOMAIN);
-      if ((await this.relayAffordable(relay)) !== "yes") {
+      if (!useModel || (!log.begun && (await this.relayAffordable(relay)) !== "yes")) {
         await this.sayLine(fallback, turnId, { relayTurn: relayId });
         return;
       }
@@ -2644,10 +2654,21 @@ export class TiboAgent extends Agent<AgentEnv> {
           persona: PERSONA,
           profile,
           now: new Date(),
-          recent: this.thread.latest(RELAY_TURN_WINDOW).messages,
+          recent: this.thread.latest(RELAY_TURN_WINDOW).messages.filter((message) => message.turnId !== turnId),
           turnSections: [kind === "deliver" ? deliverySection(relay) : outcomeSection(relay)],
         });
-        answered = await this.reply(turnId, profile.model, context, null, {}, new TurnLedger(), act);
+        const ledger = new TurnLedger();
+        if (log.stage === "running") {
+          answered = await this.reply(turnId, profile.model, context, null, {}, ledger, act, {
+            log,
+            refs: new MemoryRefs(),
+            fallback,
+          });
+        } else {
+          const written = new Channel<SavedBubble>();
+          written.close();
+          answered = await this.deliver(written, { turnId, model: profile.model, answering: null, ledger, log });
+        }
       } catch (error) {
         console.error("Tibo relay turn failed; sending the fixed line", relayId, error);
         await this.sayLine(fallback, turnId, { relayTurn: relayId });
