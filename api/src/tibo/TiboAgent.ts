@@ -8,7 +8,10 @@ import { AI_MODELS, modelForFamily } from "../domain/core/ai-models.ts";
 import { RELAY_UNITS_PER_SIDE } from "../domain/relays/relay-constants.ts";
 import { AI_UNITS_PER_MESSAGE } from "../domain/usage/usage-constants.ts";
 import {
+  type DomainBinding,
+  type DomainResult,
   type RelayJson,
+  type RelayResult,
   relayClient,
   type TiboEventJson,
   type TiboProactiveContext,
@@ -23,11 +26,13 @@ import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } f
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
 import { checkOutgoing, classify, type DecisionRunner, decisionRunner } from "../safety.ts";
 import {
+  type DomainCall,
   failedReceipt,
   MAX_TOOL_STEPS,
   type PendingAction,
   PendingActions,
   receiptFor,
+  recoveredReceipt,
   TurnLedger,
 } from "./actions.ts";
 import { type Activity, ActivityLog } from "./activity.ts";
@@ -62,6 +67,17 @@ import {
   imageRefusal,
   parseImageRef,
 } from "./image-rules.ts";
+import {
+  canResume,
+  journaled,
+  MAX_RESUMES,
+  type OpenTurn,
+  type Said,
+  type SavedBubble,
+  type ToolRow,
+  TurnJournal,
+  type TurnLog,
+} from "./journal.ts";
 import {
   memoryCheckout as checkoutMemoryStore,
   memoryCommit as commitMemoryStore,
@@ -170,8 +186,12 @@ const QUIET_BUBBLES = {
   done: "Done!",
   held: "Just need your go-ahead on this one.",
   cutShort: "My brain cut out halfway, but this part went through. Check it before you ask me again.",
+  brokeOff: "My brain cut out partway through that one. Ask me again and I'll pick it back up.",
   capped: "That's as much as I can do in one go. Want me to keep going?",
 } as const;
+
+const NOT_MADE = "A restart stopped this before it was done.";
+const NOT_SURE = "Couldn't reach the app, so I can't tell if this went through. Check before asking again.";
 
 const FRAME_BUDGET = 60;
 const FRAME_WINDOW_MS = 10_000;
@@ -192,10 +212,17 @@ interface RelayTurn {
   readonly kind: "deliver" | "outcome" | "expired";
 }
 
+interface ConfirmPayload {
+  readonly actionId: string;
+  readonly before: readonly TiboReceipt[];
+}
+
 interface RelayRetry {
   readonly relayId: string;
   readonly attempt: number;
 }
+
+type DevCrashPoint = "before-change" | "after-change" | "step" | "bubble" | `${string}:always`;
 
 interface CheckInTrigger {
   readonly id: string;
@@ -213,6 +240,7 @@ export class TiboAgent extends Agent<AgentEnv> {
   private relayCardStore: RelayCards | undefined;
   private attachmentStore: AttachmentStore | undefined;
   private activityStore: ActivityLog | undefined;
+  private journalStore: TurnJournal | undefined;
   private frameCounts = new Map<string, { windowStart: number; count: number }>();
   private running = false;
   private owed = false;
@@ -283,6 +311,14 @@ export class TiboAgent extends Agent<AgentEnv> {
     return this.activityStore;
   }
 
+  private get journal() {
+    if (!this.journalStore) {
+      this.journalStore = new TurnJournal(this.ctx.storage.sql);
+      this.journalStore.migrate();
+    }
+    return this.journalStore;
+  }
+
   private get dev() {
     return this.env.TIBO_DEV === "true";
   }
@@ -300,9 +336,14 @@ export class TiboAgent extends Agent<AgentEnv> {
     void this.cards;
     void this.files;
     this.activity.interruptRunning();
-    // Nothing runs yet, so a message still waiting lost its turn to a restart. The user can ask again.
+    const cutOff = this.journal.cutOff();
     if (this.proactive.getNumber("answered_seq") === null) this.markAnswered(this.thread.lastUserSeq());
-    else this.setUnanswered(true);
+    // Nothing runs yet, so a turn still open was cut off by a restart. It's picked up where it stopped.
+    if (cutOff.length > 0) {
+      void this.exclusive(() => this.recover(cutOff)).catch((error: unknown) =>
+        console.error("Picking up after a restart failed", error),
+      );
+    } else this.setUnanswered(true);
     this.activity.prune(Date.now());
     this.proactive.prune(Date.now());
     void this.files
@@ -773,15 +814,25 @@ export class TiboAgent extends Agent<AgentEnv> {
     const what = url.searchParams.get("do");
     if (what === "say") return Response.json(await peer.devSay(url.searchParams.get("text") ?? ""));
     if (what === "confirm") return Response.json(await peer.devConfirm(url.searchParams.get("approve") === "true"));
-    return Response.json({ error: "do is say or confirm" }, { status: 400 });
+    if (what === "crash") {
+      const at = url.searchParams.get("at") as DevCrashPoint | null;
+      return Response.json(await peer.devCrash(at));
+    }
+    return Response.json({ error: "do is say, confirm or crash" }, { status: 400 });
   }
 
   async devThread() {
     if (!this.dev) throw new Error("Development only");
     return {
-      messages: this.thread
-        .latest(20)
-        .messages.map(({ role, body, relay, confirm }) => ({ role, body, relay, confirm })),
+      messages: this.thread.latest(20).messages.map(({ role, body, relay, confirm, receipts, unanswered }) => ({
+        role,
+        body,
+        relay,
+        confirm,
+        receipts,
+        unanswered,
+      })),
+      open: this.journal.cutOff(),
       pending: this.actions.current(Date.now()),
       usage: await usageClient(this.env.DOMAIN)
         .get(this.name)
@@ -799,6 +850,35 @@ export class TiboAgent extends Agent<AgentEnv> {
     this.send({ type: "bubble", message });
     this.requestTurn();
     return { ok: true };
+  }
+
+  /** Development only: restarts this agent, once, the next time a turn gets to `point`. */
+  devCrash(point: DevCrashPoint | null) {
+    if (!this.dev) throw new Error("Development only");
+    if (point) this.proactive.set("dev_crash", point);
+    else this.proactive.clear("dev_crash");
+    return { ok: true, at: point };
+  }
+
+  private async devCrashAt(point: DevCrashPoint) {
+    const at = this.proactive.get("dev_crash");
+    if (at !== point && at !== `${point}:always`) return;
+    if (at === point) this.proactive.clear("dev_crash");
+    console.log("Tibo crashes on purpose at", point);
+    await this.ctx.storage.sync();
+    this.ctx.abort("Crashed on purpose");
+    await new Promise(() => {});
+  }
+
+  private devDomain(): DomainBinding {
+    const { DOMAIN } = this.env;
+    const run: DomainBinding["run"] = async (userId, rpc, payload, key) => {
+      if (key) await this.devCrashAt("before-change");
+      const result = await DOMAIN.run(userId, rpc, payload, key);
+      if (key) await this.devCrashAt("after-change");
+      return result;
+    };
+    return { run } as DomainBinding;
   }
 
   async devConfirm(approve: boolean) {
@@ -1156,16 +1236,19 @@ export class TiboAgent extends Agent<AgentEnv> {
     }
   }
 
-  private reminderTools(timeZone: string, today: string) {
+  private reminderTools(timeZone: string, today: string, log: TurnLog) {
     return {
-      set: async (input: { date: string; time: string; about: string; message: string }) => {
+      set: async (callId: string, input: { date: string; time: string; about: string; message: string }) => {
         if (this.reminders.countPending() >= MAX_PENDING_REMINDERS) {
           return { error: `They already have ${MAX_PENDING_REMINDERS} reminders to come. Offer to cancel one first.` };
         }
         const now = Date.now();
         const when = reminderInstant(input, timeZone, now, today);
         if ("error" in when) return when;
+        const reminderId = crypto.randomUUID();
+        log.intend(callId, { kind: "reminder", reminderId });
         const reminder = this.reminders.add({
+          id: reminderId,
           at: when.at,
           about: input.about.trim(),
           message: input.message.trim(),
@@ -1304,15 +1387,19 @@ export class TiboAgent extends Agent<AgentEnv> {
     ]);
   }
 
-  private async turn() {
-    const turnId = crypto.randomUUID();
+  private async turn(cutOff: OpenTurn | null = null, confirmed: ReadonlyMap<string, unknown> = new Map()) {
+    const turnId = cutOff?.id ?? crypto.randomUUID();
+    const log = this.journal.open(turnId, "reply");
+    // What the thread looked like to a turn that had already got somewhere. Otherwise it starts over.
+    const view = cutOff && log.begun ? cutOff.view : null;
+    const ledger = new TurnLedger(log.ledger());
     const userId = this.name;
-    const usage = usageClient(this.env.DOMAIN);
-    const act = this.activity.start({ kind: "reply", label: "Replying to you" });
+    const act = this.activity.start({ kind: "reply", label: view ? "Picking up where I left off" : "Replying to you" });
     const reading = act.step("reading", "Reading your message");
     try {
       this.setUnanswered(false);
-      const { success } = await this.env.CHAT_RATE_LIMIT.limit({ key: userId });
+      if (view) await this.settleCalls(log, ledger, true, confirmed);
+      const { success } = cutOff ? { success: true } : await this.env.CHAT_RATE_LIMIT.limit({ key: userId });
       if (!success) {
         this.send({
           type: "error",
@@ -1324,7 +1411,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         return;
       }
       const { allowed, usage: current, profile } = await tiboClient(this.env.DOMAIN).turn(userId, AI_UNITS_PER_MESSAGE);
-      if (!allowed) {
+      if (!allowed && !view) {
         this.send({ type: "limitReached", limit: current.limit });
         this.send({ type: "usage", remaining: current.remaining, limit: current.limit });
         this.setUnanswered(true);
@@ -1347,8 +1434,17 @@ export class TiboAgent extends Agent<AgentEnv> {
           console.error("Re-syncing check-in registration failed", error),
         );
       }
-      const readSeq = this.thread.lastUserSeq();
-      const recent = waitingLast(this.recentWindow(), this.answeredSeq());
+      const { readSeq, cutSeq, answeredSeq, model } = view ?? {
+        readSeq: this.thread.lastUserSeq(),
+        cutSeq: this.thread.lastSeq(),
+        answeredSeq: this.answeredSeq(),
+        model: profile.model,
+      };
+      if (!view) log.read({ readSeq, cutSeq, answeredSeq, model });
+      const recent = waitingLast(
+        this.recentWindow().filter((message) => message.seq <= cutSeq),
+        answeredSeq,
+      );
       const lastTiboIndex = recent.findLastIndex((message) => message.role === "tibo");
       const latestUserMessage = recent
         .slice(lastTiboIndex + 1)
@@ -1362,7 +1458,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         timeZone: profile.timeZone,
         today,
       };
-      const refs = new MemoryRefs();
+      const refs = new MemoryRefs(log.refs());
       const gathering = act.step("context", "Checking your day and what I remember");
       const [snapshot, memories, safety] = await Promise.all([
         this.snapshot(today, profile.timeZone),
@@ -1375,7 +1471,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           ? `Recalled ${memories.length} ${memories.length === 1 ? "memory" : "memories"}`
           : undefined,
       );
-      if (safety.flagged.length > 0) {
+      if (safety.flagged.length > 0 && !view) {
         // Never act on it: no model call and no tools, just a fixed line. The flag keeps its text and
         // files out of every later turn, memory job and search.
         for (const id of safety.flagged) this.setMeta(id, "flagged", true);
@@ -1397,19 +1493,23 @@ export class TiboAgent extends Agent<AgentEnv> {
       });
       const context = {
         ...built,
-        messages: withFiles(built.messages, await this.newFiles(recent, profile.model, act, safety.unchecked)),
+        messages: withFiles(built.messages, await this.newFiles(recent, model, act, safety.unchecked)),
       };
 
       const pending = this.actions.current(now.getTime());
       const confirmable = pending !== null && this.thread.lastUserSeq() > pending.afterSeq;
-      const ledger = new TurnLedger();
       const tools = tiboTools({
-        domain: this.env.DOMAIN,
+        domain: this.dev ? this.devDomain() : this.env.DOMAIN,
         userId,
         timeZone: profile.timeZone,
         today,
         ledger,
-        confirmPending: confirmable ? (approve) => this.answerPending(pending.id, approve) : null,
+        confirmPending: confirmable
+          ? (callId, approve) => {
+              if (approve) log.intend(callId, { kind: "confirm", actionId: pending.id });
+              return this.answerPending(pending.id, approve);
+            }
+          : null,
         memory: {
           search: (input) => searchConversation(recall, refs, input),
           remember: async (input) => {
@@ -1436,38 +1536,198 @@ export class TiboAgent extends Agent<AgentEnv> {
             return res.answer;
           },
         },
-        reminders: this.reminderTools(profile.timeZone, today),
-        relays: this.relayTools(relaySource(recent)),
+        reminders: this.reminderTools(profile.timeZone, today, log),
+        relays: this.relayTools(relaySource(recent), log),
         images: { make: (input) => this.makeImage(ledger, input) },
+        log,
       });
       if (this.dev) void this.logContextSizes(context, tools);
 
       const answered = await this.reply(
         turnId,
-        profile.model,
+        model,
         context,
         { reactTo: latestUserMessage?.id ?? null, seq: readSeq },
-        tools,
+        journaled(tools, log, ledger, () => refs.save()),
         ledger,
         act,
+        { log, refs },
       );
 
-      if (answered) {
-        const after = await usage.record(userId, AI_UNITS_PER_MESSAGE, "tibo_reply", turnId).catch((error: unknown) => {
-          console.error("Recording AI usage failed", error);
-          return null;
-        });
-        if (after) this.send({ type: "usage", remaining: after.remaining, limit: after.limit });
-      }
+      if (answered) await this.chargeReply(turnId);
       act.end("done", turnDetail(ledger));
     } catch (error) {
       console.error("Tibo turn failed", error);
+      if (cutOff && view) {
+        act.end("failed", "Couldn't finish the reply");
+        await this.wrapUp(cutOff, confirmed);
+        return;
+      }
       this.send({ type: "typing", on: false });
       this.setUnanswered(true);
       this.send({ type: "error", message: "Tibo couldn't reply.", bubble: ERROR_BUBBLES.model });
       act.end("failed", "Couldn't reply");
     } finally {
+      log.close();
       this.send({ type: "turnDone", turnId });
+    }
+  }
+
+  private async chargeReply(turnId: string) {
+    const after = await usageClient(this.env.DOMAIN)
+      .record(this.name, AI_UNITS_PER_MESSAGE, "tibo_reply", turnId, `usage:${turnId}`)
+      .catch((error: unknown) => {
+        console.error("Recording AI usage failed", error);
+        return null;
+      });
+    if (after) this.send({ type: "usage", remaining: after.remaining, limit: after.limit });
+  }
+
+  /** Picks up the turns a restart cut off: finishes what's safe to, and says so when it can't. */
+  private async recover(cutOff: readonly OpenTurn[]) {
+    const confirmed = new Map<string, unknown>();
+    // A confirmed action may have been answered from inside a reply, which then needs its outcome.
+    const inOrder = [...cutOff].sort((a, b) => Number(b.kind === "confirm") - Number(a.kind === "confirm"));
+    for (const turn of inOrder) {
+      const log = this.journal.open(turn.id, turn.kind);
+      const resumable = canResume(turn, Date.now());
+      this.journal.resume(turn.id);
+      console.log("Tibo picks up after a restart", { ...turn, payload: undefined, resumable });
+      try {
+        if (turn.resumes > MAX_RESUMES) throw new Error("Wrapping up this turn keeps crashing");
+        if (turn.kind === "confirm") {
+          const { actionId, before } = turn.payload as ConfirmPayload;
+          const action = this.actions.get(actionId);
+          if (action) confirmed.set(actionId, await this.runConfirmed(action, before, log, resumable));
+        } else if (turn.kind === "relay") {
+          if (resumable && !this.thread.saidIn(turn.id)) await this.relayTurn(turn.payload as RelayTurn, turn.id);
+        } else if (resumable && turn.stage === "running") await this.turn(turn, confirmed);
+        else {
+          await this.wrapUp(turn, confirmed);
+          this.send({ type: "turnDone", turnId: turn.id });
+        }
+      } catch (error) {
+        console.error("Picking up a turn failed", turn.id, error);
+      } finally {
+        log.close();
+      }
+      if ((this.thread.lastUserAt() ?? 0) > turn.startedAt) this.owed = true;
+    }
+    if (!this.owed && this.hasUnanswered()) this.setUnanswered(true);
+  }
+
+  /** Ends a cut-off turn without the model: shows what was written, what was changed and what wasn't. */
+  private async wrapUp(turn: OpenTurn, confirmed: ReadonlyMap<string, unknown>) {
+    const log = this.journal.open(turn.id, turn.kind);
+    const ledger = new TurnLedger(log.ledger());
+    await this.settleCalls(log, ledger, false, confirmed);
+    const stage = log.stage;
+    if (stage === "running") {
+      const said = log.bubbles().length > 0;
+      // Nothing came of it, so the message goes back to waiting, with its "Try again".
+      if (!said && ledger.receipts.length === 0 && ledger.held.length === 0) return;
+      const made = ledger.receipts.some((receipt) => !receipt.failed);
+      log.say(
+        log.steps + 1,
+        made ? QUIET_BUBBLES.cutShort : ledger.held.length > 0 ? QUIET_BUBBLES.held : QUIET_BUBBLES.brokeOff,
+      );
+      log.reach("written");
+    }
+    if (stage !== "settled") {
+      const bubbles = new Channel<SavedBubble>();
+      bubbles.close();
+      const answering = turn.view ? { seq: turn.view.readSeq } : null;
+      await this.deliver(bubbles, { turnId: turn.id, model: turn.view?.model, answering, ledger, log });
+    }
+    if (stage !== "running") await this.chargeReply(turn.id);
+  }
+
+  /** Finds out what became of each call a restart cut off, making its change now if `make` allows. */
+  private async settleCalls(log: TurnLog, ledger: TurnLedger, make: boolean, confirmed: ReadonlyMap<string, unknown>) {
+    for (const call of log.tools()) {
+      if (call.finished) continue;
+      const output = await this.settleCall(call, log.key(call.callId), ledger, make, confirmed);
+      log.finished(call.callId, output, ledger, log.refs());
+    }
+  }
+
+  private async settleCall(
+    { callId, intent }: ToolRow,
+    key: string,
+    ledger: TurnLedger,
+    make: boolean,
+    confirmed: ReadonlyMap<string, unknown>,
+  ): Promise<unknown> {
+    if (!intent) return { error: "A restart cut this off. It's safe to call again if it's still needed." };
+    if (intent.kind === "domain") {
+      const { call } = intent;
+      const result = await this.changeOnce(call, key, make);
+      if (result.ok) {
+        ledger.record(recoveredReceipt(call, result.value), call.keys, callId);
+        return { status: "done", result: result.value };
+      }
+      if (!make) ledger.receipts.push(failedReceipt(call, result.error.message));
+      return { error: result.error.message, code: result.error.tag };
+    }
+    if (intent.kind === "reminder") {
+      const reminder = this.reminders.get(intent.reminderId);
+      if (!reminder) return { error: NOT_MADE };
+      if (reminder.status === "pending") {
+        await this.schedule(new Date(reminder.at), "reminderFire", { id: reminder.id }, { idempotent: true });
+      }
+      return { status: "done", id: reminder.id };
+    }
+    if (intent.kind === "confirm") return confirmed.get(intent.actionId) ?? { error: NOT_SURE };
+
+    const relays = relayClient(this.env.DOMAIN, this.name);
+    const result = !make
+      ? ((await this.madeAlready(key)) as RelayResult<RelayJson>)
+      : intent.kind === "relay_send"
+        ? await relays.send(intent.to, intent.message, key)
+        : intent.kind === "relay_answer"
+          ? await relays.answer(intent.relayId, intent.answer, key)
+          : await relays.decline(intent.relayId, key);
+    if (!result.ok) {
+      if (!make) {
+        const text =
+          intent.kind === "relay_send"
+            ? `Pass on to @${intent.to}: ${intent.message}`
+            : intent.kind === "relay_answer"
+              ? `Send your answer: ${intent.answer}`
+              : "Decline a message";
+        ledger.receipts.push({ text: `${text}: ${result.error.message}`, failed: true, reason: result.error.message });
+      }
+      return { error: result.error.message, code: result.error.tag };
+    }
+    if (intent.kind === "relay_send") {
+      this.showSent(result.value);
+      this.reachPeer(result.value);
+    } else this.relayClosedHere(result.value);
+    return { status: "done" };
+  }
+
+  /** Makes a change under its key. Asking again is safe, so a lost call is tried once more. */
+  private async changeOnce(call: DomainCall, key: string, make: boolean): Promise<DomainResult> {
+    if (!make) return this.madeAlready(key);
+    const domain = this.dev ? this.devDomain() : this.env.DOMAIN;
+    const ask = () => domain.run(this.name, call.rpc, call.payload, key);
+    try {
+      return await ask().catch(ask);
+    } catch (error) {
+      console.error("Making a change failed", call.rpc, error);
+      return { ok: false, error: { tag: "Unavailable", message: NOT_SURE } };
+    }
+  }
+
+  private async madeAlready(key: string): Promise<DomainResult> {
+    try {
+      const change = await this.env.DOMAIN.changeMade(this.name, key);
+      return change.made
+        ? { ok: true, value: change.value }
+        : { ok: false, error: { tag: "Interrupted", message: NOT_MADE } };
+    } catch (error) {
+      console.error("Looking up a change failed", error);
+      return { ok: false, error: { tag: "Unavailable", message: NOT_SURE } };
     }
   }
 
@@ -1479,13 +1739,20 @@ export class TiboAgent extends Agent<AgentEnv> {
     tools: ToolSet,
     ledger: TurnLedger,
     act?: Activity,
+    saving?: { readonly log: TurnLog; readonly refs: MemoryRefs },
   ): Promise<boolean> {
-    const bubbles = new Channel<string | { picture: TiboAttachment }>();
-    let picturesShown = 0;
+    const log = saving?.log;
+    const before = log?.bubbles() ?? [];
+    const carried = log?.messages() ?? [];
+    const stepsBefore = log?.stepsTaken ?? 0;
+    let step = stepsBefore;
+    const bubbles = new Channel<SavedBubble>();
+    const say = (said: Said) => bubbles.put(log?.say(step, said) ?? { id: crypto.randomUUID(), step, said });
+    let picturesShown = before.filter((bubble) => typeof bubble.said !== "string").length;
     const showPictures = () => {
       if (picturesShown >= ledger.images.length) return;
-      for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) bubbles.put(bubble);
-      for (const picture of ledger.images.slice(picturesShown)) bubbles.put({ picture });
+      for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) say(bubble);
+      for (const picture of ledger.images.slice(picturesShown)) say({ picture });
       picturesShown = ledger.images.length;
     };
     let phase: { kind: "thinking" | "writing"; step: Activity } | null = null;
@@ -1502,7 +1769,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       if (phase?.kind === "thinking" && summary.trim()) phase.step.set({ detail: thinkingDetail(summary) });
     };
     const toolSteps = new Map<string, { step: Activity; receipts: number; held: number }>();
-    const splitter = new BubbleSplitter(TIBO_MAX_BUBBLES);
+    const splitter = new BubbleSplitter(Math.max(1, TIBO_MAX_BUBBLES - before.length));
     let reacted = false;
     const takeReaction = () => {
       const emoji = splitter.takeReaction();
@@ -1530,20 +1797,28 @@ export class TiboAgent extends Agent<AgentEnv> {
       model: languageModel(this.env, model, this.name),
       abortSignal: stalled.signal,
       system: context.system,
-      messages: context.messages,
+      messages: [...context.messages, ...carried],
       tools,
-      stopWhen: isStepCount(MAX_TOOL_STEPS),
+      stopWhen: isStepCount(Math.max(1, MAX_TOOL_STEPS - stepsBefore)),
+      prepareStep: async ({ responseMessages, stepNumber }) => {
+        saving?.log.checkpoint([...carried, ...responseMessages], stepsBefore + stepNumber, ledger, saving.refs.save());
+        if (this.dev && saving && stepNumber > 0) await this.devCrashAt("step");
+        return undefined;
+      },
       providerOptions: modelOptions(model, "reply", { summary: act !== undefined }),
     });
     let capped = false;
-    let step = 0;
     let stepStarted = Date.now();
     let thought = "";
     const produce = (async () => {
+      showPictures();
       for await (const part of result.fullStream) {
         if (part.type === "error") throw part.error;
         if (part.type === "abort") throw new Error(part.reason ?? "The model stopped responding");
-        if (part.type === "tool-call") toolsRunning += 1;
+        if (part.type === "tool-call") {
+          toolsRunning += 1;
+          if (!part.invalid) log?.signed(part.toolCallId, part.toolName, part.input, part.providerMetadata);
+        }
         if (part.type === "tool-result" || part.type === "tool-error") toolsRunning -= 1;
         watch();
         if (part.type === "start-step") {
@@ -1555,7 +1830,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         if (part.type === "reasoning-delta") thought += part.text;
         if (part.type === "reasoning-end") noteThought(thought);
         if (part.type === "tool-call" && part.toolName === "make_image") {
-          for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) bubbles.put(bubble);
+          for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) say(bubble);
         }
         if (part.type === "tool-call" && act) {
           leave();
@@ -1578,22 +1853,23 @@ export class TiboAgent extends Agent<AgentEnv> {
         }
         if (part.type === "text-delta") {
           enter("writing");
-          for (const bubble of splitter.push(part.text)) bubbles.put(bubble);
+          for (const bubble of splitter.push(part.text)) say(bubble);
           takeReaction();
         }
         if (part.type === "finish-step") {
           logModelUsage(model, "reply", part.usage, Date.now() - stepStarted, step);
-          for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) bubbles.put(bubble);
+          for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) say(bubble);
           capped = part.finishReason === "tool-calls";
         }
       }
       showPictures();
-      for (const bubble of splitter.finish()) bubbles.put(bubble);
+      for (const bubble of splitter.finish()) say(bubble);
       takeReaction();
-      if (capped) bubbles.put(QUIET_BUBBLES.capped);
-      else if (!splitter.emittedAny && (ledger.receipts.length > 0 || ledger.held.length > 0)) {
-        bubbles.put(ledger.held.length > 0 ? QUIET_BUBBLES.held : QUIET_BUBBLES.done);
+      if (capped) say(QUIET_BUBBLES.capped);
+      else if (!splitter.emittedAny && before.length === 0 && (ledger.receipts.length > 0 || ledger.held.length > 0)) {
+        say(ledger.held.length > 0 ? QUIET_BUBBLES.held : QUIET_BUBBLES.done);
       }
+      log?.reach("written");
     })()
       .finally(() => clearTimeout(stallTimer))
       .then(
@@ -1601,52 +1877,92 @@ export class TiboAgent extends Agent<AgentEnv> {
         (error: unknown) => bubbles.close(error),
       );
 
-    let delivered = 0;
-    let lastBubbleId: string | null = null;
+    try {
+      return await this.deliver(bubbles, { turnId, model, answering, ledger, log, reacted: () => reacted });
+    } finally {
+      await produce;
+      leave();
+      for (const tool of toolSteps.values()) tool.step.end("failed");
+    }
+  }
+
+  /** Shows a turn's bubbles one by one, first the ones a restart kept from showing, then what it did. */
+  private async deliver(
+    bubbles: Channel<SavedBubble>,
+    turn: {
+      readonly turnId: string;
+      readonly model: AiModel | undefined;
+      readonly answering: { readonly seq: number } | null;
+      readonly ledger: TurnLedger;
+      readonly log: TurnLog | undefined;
+      readonly reacted?: () => boolean;
+    },
+  ): Promise<boolean> {
+    const { turnId, model, answering, ledger, log } = turn;
+    const saved = log?.bubbles() ?? [];
+    const shown = saved.filter((bubble) => this.thread.get(bubble.id) !== null);
+    const queue = saved.filter((bubble) => !shown.includes(bubble));
+    const queued = new Set(queue.map((bubble) => bubble.id));
+    let delivered = shown.length;
+    let lastBubbleId: string | null = shown.at(-1)?.id ?? null;
+    let excused = false;
+    const excuse = (said: string) => {
+      excused = true;
+      bubbles.reopen(log?.say(log.steps + 1, said) ?? { id: crypto.randomUUID(), step: 0, said });
+      log?.reach("written");
+    };
     let typingSince = Date.now();
     this.send({ type: "typing", on: true });
     try {
       for (;;) {
-        const next = await bubbles.take();
+        const waiting = queue.shift();
+        const next = waiting ? { done: false as const, value: waiting } : await bubbles.take();
         if (next.done) {
-          const answered = delivered > 0 || reacted;
+          const answered = delivered > 0 || (turn.reacted?.() ?? false);
+          const made = ledger.receipts.some((receipt) => !receipt.failed);
           if (next.error !== undefined && !answered) {
             // Changes were already made, so the user has to see them: asking again would make them twice.
-            const made = ledger.receipts.some((receipt) => !receipt.failed);
             if (!made && ledger.held.length === 0) throw next.error;
             console.error("Tibo reply failed after making changes", next.error);
-            bubbles.reopen(made ? QUIET_BUBBLES.cutShort : QUIET_BUBBLES.held);
+            excuse(made ? QUIET_BUBBLES.cutShort : QUIET_BUBBLES.held);
             continue;
           }
-          if (next.error !== undefined) console.error("Tibo reply cut short", next.error);
+          if (next.error !== undefined && !excused) {
+            console.error("Tibo reply cut short", next.error);
+            if (answering) {
+              excuse(made ? QUIET_BUBBLES.cutShort : QUIET_BUBBLES.brokeOff);
+              continue;
+            }
+          }
           if (!answered) throw new Error("The model sent an empty reply");
           if (lastBubbleId) this.settleTurnActions(lastBubbleId, ledger);
+          log?.reach("settled");
           return true;
         }
-        const picture = typeof next.value === "string" ? null : next.value.picture;
-        const wait = picture ? 0 : typingDelayMs(next.value as string) - (Date.now() - typingSince);
+        const { id, said } = next.value;
+        // Also came through the channel, when the model wrote it after the saved ones were read.
+        if (!waiting && queued.has(id)) continue;
+        const picture = typeof said === "string" ? null : said.picture;
+        const wait = picture ? 0 : typingDelayMs(said as string) - (Date.now() - typingSince);
         if (wait > 0) await sleep(wait);
-        const messageId = crypto.randomUUID();
-        const attachments = picture ? this.files.claim([picture.id], messageId) : [];
+        const attachments = picture ? this.files.claim([picture.id], id) : [];
         const message = this.thread.add({
-          id: messageId,
+          id,
           role: "tibo",
-          body: picture ? "" : (next.value as string),
+          body: picture ? "" : (said as string),
           turnId,
-          meta: { model, ...(attachments.length > 0 ? { attachments } : {}) },
+          meta: { ...(model ? { model } : {}), ...(attachments.length > 0 ? { attachments } : {}) },
         });
         delivered += 1;
         if (answering) this.markAnswered(answering.seq);
         lastBubbleId = message.id;
         this.send({ type: "bubble", message });
+        if (this.dev && log) await this.devCrashAt("bubble");
         typingSince = Date.now();
-        if (!bubbles.drained) this.send({ type: "typing", on: true });
+        if (queue.length > 0 || !bubbles.drained) this.send({ type: "typing", on: true });
       }
     } finally {
       this.send({ type: "typing", on: false });
-      await produce;
-      leave();
-      for (const tool of toolSteps.values()) tool.step.end("failed");
     }
   }
 
@@ -1834,15 +2150,21 @@ export class TiboAgent extends Agent<AgentEnv> {
     this.setConfirm(settled, approve ? "confirmed" : "cancelled");
     if (!approve) return { status: "cancelled", nothingChanged: true };
 
+    const before = this.thread.get(settled.messageId)?.receipts ?? [];
+    const log = this.journal.open(`confirm:${settled.id}`, "confirm", {
+      actionId: settled.id,
+      before,
+    } satisfies ConfirmPayload);
+    return this.runConfirmed(settled, before, log, true);
+  }
+
+  private async runConfirmed(action: PendingAction, before: readonly TiboReceipt[], log: TurnLog, make: boolean) {
     const receipts: TiboReceipt[] = [];
     const changed = new Set<string>();
     const act = this.activity.start({ kind: "confirm", label: "Doing what you confirmed" });
-    for (const call of settled.calls) {
+    for (const [index, call] of action.calls.entries()) {
       const step = act.step("tool", call.summary);
-      const result = await this.env.DOMAIN.run(this.name, call.rpc, call.payload).catch((error: unknown) => {
-        console.error("A held action failed", call.rpc, error);
-        return { ok: false as const, error: { tag: "Unavailable", message: "Couldn't reach the app." } };
-      });
+      const result = await this.changeOnce(call, log.key(String(index)), make);
       if (result.ok) {
         receipts.push(receiptFor(call, result.value));
         for (const key of call.keys) changed.add(key);
@@ -1853,8 +2175,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       }
     }
     act.end(receipts.some((receipt) => receipt.failed) ? "failed" : "done");
-    const message = this.thread.get(settled.messageId);
-    this.setMeta(settled.messageId, "receipts", [...(message?.receipts ?? []), ...receipts]);
+    this.setMeta(action.messageId, "receipts", [...before, ...receipts]);
+    log.close();
     if (changed.size > 0) this.send({ type: "changed", keys: [...changed] });
     return { status: "done", results: receipts };
   }
@@ -1878,7 +2200,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (message) this.send({ type: "updated", message });
   }
 
-  private relayTools(source: string): RelayTools {
+  private relayTools(source: string, log: TurnLog): RelayTools {
     const relays = relayClient(this.env.DOMAIN, this.name);
     const failure = (error: { tag: string; message: string; details?: Record<string, unknown> }) => ({
       error: error.message,
@@ -1925,12 +2247,13 @@ export class TiboAgent extends Agent<AgentEnv> {
       return { username: shown.person.username, name: shown.person.name, since };
     };
     return {
-      send: async (to, message) => {
+      send: async (callId, to, message) => {
         const target = await relays.check(to);
         if (!target.ok) return failure(target.error);
         const refusal = await refused(source, message, target.value);
         if (refusal) return refusal;
-        const sent = await relays.send(target.value.username, message);
+        log.intend(callId, { kind: "relay_send", to: target.value.username, message });
+        const sent = await relays.send(target.value.username, message, log.key(callId));
         if (!sent.ok) return failure(sent.error);
         this.showSent(sent.value);
         this.reachPeer(sent.value);
@@ -1940,12 +2263,13 @@ export class TiboAgent extends Agent<AgentEnv> {
           next: "Sent. Tell the user in a few words that you're on it (\"Okay, I'll ask them for you.\"); you'll tell them when the answer comes back.",
         };
       },
-      answer: async (relayId, answer) => {
+      answer: async (callId, relayId, answer) => {
         const allowed = answerable(relayId);
         if ("error" in allowed) return allowed;
         const refusal = await refused(allowed.since, answer, allowed);
         if (refusal) return refusal;
-        const result = await relays.answer(relayId, answer);
+        log.intend(callId, { kind: "relay_answer", relayId, answer });
+        const result = await relays.answer(relayId, answer, log.key(callId));
         if (!result.ok) {
           if (result.error.tag === "RelayClosed") void this.relaySync(relayId);
           return failure(result.error);
@@ -1953,10 +2277,11 @@ export class TiboAgent extends Agent<AgentEnv> {
         this.relayClosedHere(result.value);
         return { status: "done", sent: `@${allowed.username} gets: “${answer}”` };
       },
-      decline: async (relayId) => {
+      decline: async (callId, relayId) => {
         const allowed = answerable(relayId);
         if ("error" in allowed) return allowed;
-        const result = await relays.decline(relayId);
+        log.intend(callId, { kind: "relay_decline", relayId });
+        const result = await relays.decline(relayId, log.key(callId));
         if (!result.ok) return failure(result.error);
         this.relayClosedHere(result.value);
         return { status: "done", declined: `@${allowed.username} will only hear that it was declined.` };
@@ -2191,8 +2516,16 @@ export class TiboAgent extends Agent<AgentEnv> {
     void job.catch((error: unknown) => console.error("Tibo relay turn failed", payload, error));
   }
 
-  private async relayTurn({ relayId, kind }: RelayTurn): Promise<void> {
-    const turnId = crypto.randomUUID();
+  private async relayTurn(payload: RelayTurn, turnId: string = crypto.randomUUID()): Promise<void> {
+    const log = this.journal.open(turnId, "relay", payload);
+    try {
+      await this.sayRelay(payload, turnId);
+    } finally {
+      log.close();
+    }
+  }
+
+  private async sayRelay({ relayId, kind }: RelayTurn, turnId: string): Promise<void> {
     const got = await relayClient(this.env.DOMAIN, this.name).get(relayId);
     if (!got.ok) return;
     const relay = got.value;
@@ -2245,7 +2578,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         const [from, to] =
           relay.direction === "out" ? [this.name, relay.person.userId] : [relay.person.userId, this.name];
         await usage
-          .chargeSplit(from, to, RELAY_UNITS_PER_SIDE, "relay", relayId)
+          .chargeSplit(from, to, RELAY_UNITS_PER_SIDE, "relay", relayId, `usage:${turnId}`)
           .catch((error: unknown) => console.error("Charging a relay turn failed", relayId, error));
         const after = await usage.get(this.name).catch(() => null);
         if (after) this.send({ type: "usage", remaining: after.remaining, limit: after.limit });

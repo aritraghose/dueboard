@@ -76,12 +76,12 @@ export class ReminderStore {
     this.sql.exec(SCHEMA);
   }
 
-  add(input: { at: number; about: string; message: string; now: number }): Reminder {
+  add(input: { id?: string; at: number; about: string; message: string; now: number }): Reminder {
     const row = this.sql
       .exec<Row>(
         `INSERT INTO reminders (id, at, about, message, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, 'pending', ?, ?) RETURNING *`,
-        crypto.randomUUID(),
+        input.id ?? crypto.randomUUID(),
         input.at,
         input.about,
         input.message,

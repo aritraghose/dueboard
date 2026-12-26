@@ -29,7 +29,8 @@ export type AgentStateKey =
   | "last_seen_at"
   | "read_seq"
   | "answered_seq"
-  | "unread_synced";
+  | "unread_synced"
+  | "dev_crash";
 
 export interface CheckInRow {
   readonly id: string;

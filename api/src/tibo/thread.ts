@@ -187,6 +187,18 @@ export class Thread {
     );
   }
 
+  lastUserAt(): number | null {
+    return this.sql.exec<{ at: number | null }>(`SELECT max(created_at) AS at FROM messages WHERE role = 'user'`).one()
+      .at;
+  }
+
+  /** Whether Tibo said anything in a turn. */
+  saidIn(turnId: string): boolean {
+    return (
+      this.sql.exec(`SELECT 1 FROM messages WHERE turn_id = ? AND role = 'tibo' LIMIT 1`, turnId).toArray().length > 0
+    );
+  }
+
   markSeen(): string[] {
     return this.sql
       .exec<{ id: string }>(

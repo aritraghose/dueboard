@@ -65,6 +65,15 @@ export class MemoryRefs {
   private readonly byRef = new Map<string, string>();
   private readonly byId = new Map<string, string>();
 
+  /** `ids` in the order they got their refs, from `save`. */
+  constructor(ids: readonly string[] = []) {
+    for (const id of ids) this.ref(id);
+  }
+
+  save(): string[] {
+    return [...this.byId.keys()];
+  }
+
   ref(id: string): string {
     let ref = this.byId.get(id);
     if (!ref) {

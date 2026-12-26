@@ -6,6 +6,7 @@ import { IMAGE_SHAPES, type ImageShape } from "../muse-image.ts";
 import { BULK_LIMIT, type DomainCall, MAX_TOOL_CALLS, receiptFor, type TurnLedger } from "./actions.ts";
 import { dayLabel } from "./dates.ts";
 import { IMAGE_PROMPT_MAX, IMAGE_REFERENCES_MAX, IMAGES_PER_DAY } from "./image-rules.ts";
+import type { TurnLog } from "./journal.ts";
 import { TIBO_MEMORY_KINDS, type TiboMemoryKind } from "./protocol.ts";
 import { REMINDER_MESSAGE_MAX } from "./reminders.ts";
 import {
@@ -40,11 +41,18 @@ export interface ToolRuntime {
   readonly timeZone: string;
   readonly today: string;
   readonly ledger: TurnLedger;
-  readonly confirmPending: ((approve: boolean) => Promise<unknown>) | null;
+  readonly confirmPending: ((callId: string, approve: boolean) => Promise<unknown>) | null;
   readonly memory: MemoryTools;
   readonly reminders: ReminderTools;
   readonly relays: RelayTools;
   readonly images: ImageTools;
+  /** Where a change is saved before it's made, so a restart can tell what became of it. */
+  readonly log: Pick<TurnLog, "key" | "intend">;
+}
+
+/** The runtime of one tool call. A call makes one change at most, known to the database by its id. */
+interface CallRuntime extends ToolRuntime {
+  readonly callId: string;
 }
 
 export interface ImageTools {
@@ -52,14 +60,14 @@ export interface ImageTools {
 }
 
 export interface RelayTools {
-  send(to: string, message: string): Promise<unknown>;
-  answer(relayId: string, answer: string): Promise<unknown>;
-  decline(relayId: string): Promise<unknown>;
+  send(callId: string, to: string, message: string): Promise<unknown>;
+  answer(callId: string, relayId: string, answer: string): Promise<unknown>;
+  decline(callId: string, relayId: string): Promise<unknown>;
   list(): Promise<unknown>;
 }
 
 export interface ReminderTools {
-  set(input: { date: string; time: string; about: string; message: string }): Promise<unknown>;
+  set(callId: string, input: { date: string; time: string; about: string; message: string }): Promise<unknown>;
   list(): Promise<unknown>;
   cancel(input: { id: string }): Promise<unknown>;
 }
@@ -89,9 +97,11 @@ const importance = z.enum(IMPORTANCE).describe("Importance, as the app's stars: 
 
 const NOT_AVAILABLE = "Couldn't reach the app just now. Nothing was changed. Say so and suggest trying again.";
 
-const run = async (rt: ToolRuntime, rpc: TiboRpc, payload: unknown): Promise<DomainResult> => {
+const run = async (rt: ToolRuntime, rpc: TiboRpc, payload: unknown, key?: string): Promise<DomainResult> => {
   try {
-    return await rt.domain.run(rt.userId, rpc, payload);
+    if (key === undefined) return await rt.domain.run(rt.userId, rpc, payload);
+    // The call can be lost after the change was made. With its key, asking again is safe.
+    return await rt.domain.run(rt.userId, rpc, payload, key).catch(() => rt.domain.run(rt.userId, rpc, payload, key));
   } catch (error) {
     console.error("Tibo tool call failed", rpc, error);
     return { ok: false, error: { tag: "Unavailable", message: NOT_AVAILABLE } };
@@ -109,7 +119,7 @@ const read = async <A>(rt: ToolRuntime, rpc: TiboRpc, payload: unknown, view: (v
 };
 
 const change = async <A>(
-  rt: ToolRuntime,
+  rt: CallRuntime,
   call: DomainCall & { rpc: TiboRpc; hold?: boolean; receipt?: (value: A) => string; view?: (value: A) => unknown },
 ) => {
   const { hold, receipt, view, ...stored } = call;
@@ -123,16 +133,17 @@ const change = async <A>(
         : `Not done: past ${BULK_LIMIT} changes in one reply, the rest wait for the user. Say what's done, list what's waiting, and ask them to confirm.`,
     };
   }
-  const result = await run(rt, call.rpc, call.payload);
+  rt.log.intend(rt.callId, { kind: "domain", call: stored });
+  const result = await run(rt, call.rpc, call.payload, rt.log.key(rt.callId));
   if (!result.ok) return failed(result);
   const value = result.value as A;
-  rt.ledger.record(receiptFor(stored, value, receipt ? receipt(value) : call.done), call.keys);
+  rt.ledger.record(receiptFor(stored, value, receipt ? receipt(value) : call.done), call.keys, rt.callId);
   return { status: "done", ...(view ? { result: view(value) } : {}) };
 };
 
 const counted =
-  <I, O>(rt: ToolRuntime, execute: (input: I) => Promise<O>) =>
-  async (input: I) => {
+  <I, O>(rt: ToolRuntime, execute: (input: I, call: CallRuntime) => Promise<O>) =>
+  async (input: I, { toolCallId }: { toolCallId: string }) => {
     rt.ledger.toolCalls += 1;
     if (rt.ledger.toolCalls > MAX_TOOL_CALLS) {
       return {
@@ -140,7 +151,7 @@ const counted =
           "That's the most actions for one reply. Stop here, say what's done and what's left, and offer to keep going.",
       };
     }
-    return execute(input);
+    return execute(input, { ...rt, callId: toolCallId });
   };
 
 const taskById = async (rt: ToolRuntime, taskId: string) => {
@@ -213,8 +224,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         tagId: id.optional().describe("From list_tags; leave out for the default tag"),
         privacy: privacy.optional(),
       }),
-      execute: counted(rt, (input) =>
-        change<TaskJson>(rt, {
+      execute: counted(rt, (input, call) =>
+        change<TaskJson>(call, {
           rpc: "CreateTask",
           payload: {
             title: input.title,
@@ -251,11 +262,11 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         tagId: id.optional(),
         privacy: privacy.optional(),
       }),
-      execute: counted(rt, async (input) => {
+      execute: counted(rt, async (input, call) => {
         const task = await taskById(rt, input.id);
         if (!task) return { error: "No task with that id. List tasks to find it." };
         const title = input.title ?? task.title;
-        return change<TaskJson>(rt, {
+        return change<TaskJson>(call, {
           rpc: "UpdateTask",
           payload: {
             id: input.id,
@@ -286,11 +297,11 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     set_task_status: tool({
       description: "Mark a task todo, in_progress or done.",
       inputSchema: z.object({ id, status: z.enum(["todo", "in_progress", "done"]) }),
-      execute: counted(rt, async ({ id: taskId, status }) => {
+      execute: counted(rt, async ({ id: taskId, status }, call) => {
         const task = await taskById(rt, taskId);
         if (!task) return { error: "No task with that id. List tasks to find it." };
         const verb = status === "done" ? "Done" : status === "in_progress" ? "Started" : "Reopened";
-        return change<TaskJson>(rt, {
+        return change<TaskJson>(call, {
           rpc: "SetTaskStatus",
           payload: { id: taskId, status: taskStatusOf(status) },
           summary: `Mark ${status.replace("_", " ")}: ${task.title}`,
@@ -306,10 +317,10 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     delete_task: tool({
       description: "Delete a task for good. Always waits for the user's go-ahead.",
       inputSchema: z.object({ id }),
-      execute: counted(rt, async ({ id: taskId }) => {
+      execute: counted(rt, async ({ id: taskId }, call) => {
         const task = await taskById(rt, taskId);
         if (!task) return { error: "No task with that id. List tasks to find it." };
-        return change(rt, {
+        return change(call, {
           rpc: "DeleteTask",
           payload: { id: taskId },
           summary: `Delete task: ${task.title}`,
@@ -352,7 +363,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         startDate: day.optional().describe("Defaults to today"),
         privacy: privacy.optional(),
       }),
-      execute: counted(rt, async (input) => {
+      execute: counted(rt, async (input, call) => {
         const schedule = {
           kind: input.kind,
           targetCount: input.targetCount,
@@ -361,7 +372,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
           ...(input.weekdays ? { weekdays: input.weekdays } : {}),
           ...(input.monthDays ? { monthDays: input.monthDays } : {}),
         };
-        const created = await change<HabitJson>(rt, {
+        const created = await change<HabitJson>(call, {
           rpc: "CreateHabit",
           payload: {
             title: input.title,
@@ -395,8 +406,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     check_in_habit: tool({
       description: "Check a habit in (one tap) for a day: today by default, or up to 30 days back.",
       inputSchema: z.object({ id, day: day.optional() }),
-      execute: counted(rt, ({ id: habitId, day: date }) =>
-        change<HabitOnDayJson>(rt, {
+      execute: counted(rt, ({ id: habitId, day: date }, call) =>
+        change<HabitOnDayJson>(call, {
           rpc: "CheckInHabit",
           payload: { id: habitId, date: date ?? today },
           summary: "Check in a habit",
@@ -414,8 +425,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     undo_check_in: tool({
       description: "Take back one check-in of a habit for a day (today by default).",
       inputSchema: z.object({ id, day: day.optional() }),
-      execute: counted(rt, ({ id: habitId, day: date }) =>
-        change<HabitOnDayJson>(rt, {
+      execute: counted(rt, ({ id: habitId, day: date }, call) =>
+        change<HabitOnDayJson>(call, {
           rpc: "UndoCheckInHabit",
           payload: { id: habitId, date: date ?? today },
           summary: "Undo a habit check-in",
@@ -432,8 +443,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     pause_habit: tool({
       description: "Pause a habit: it stops being due until resumed.",
       inputSchema: z.object({ id }),
-      execute: counted(rt, ({ id: habitId }) =>
-        change<HabitJson>(rt, {
+      execute: counted(rt, ({ id: habitId }, call) =>
+        change<HabitJson>(call, {
           rpc: "PauseHabit",
           payload: { id: habitId },
           summary: "Pause a habit",
@@ -449,8 +460,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     resume_habit: tool({
       description: "Resume a paused habit.",
       inputSchema: z.object({ id }),
-      execute: counted(rt, ({ id: habitId }) =>
-        change<HabitJson>(rt, {
+      execute: counted(rt, ({ id: habitId }, call) =>
+        change<HabitJson>(call, {
           rpc: "ResumeHabit",
           payload: { id: habitId },
           summary: "Resume a habit",
@@ -466,11 +477,11 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     delete_habit: tool({
       description: "Delete a habit and its history for good. Always waits for the user's go-ahead.",
       inputSchema: z.object({ id }),
-      execute: counted(rt, async ({ id: habitId }) => {
+      execute: counted(rt, async ({ id: habitId }, call) => {
         const habit = await run(rt, "GetHabit", { id: habitId });
         if (!habit.ok) return failed(habit);
         const { title } = (habit.value as HabitSummaryJson).habit;
-        return change(rt, {
+        return change(call, {
           rpc: "DeleteHabit",
           payload: { id: habitId },
           summary: `Delete habit: ${title}`,
@@ -516,8 +527,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         targetDate: day.optional(),
         privacy: privacy.optional(),
       }),
-      execute: counted(rt, (input) =>
-        change<GoalJson>(rt, {
+      execute: counted(rt, (input, call) =>
+        change<GoalJson>(call, {
           rpc: "CreateGoal",
           payload: {
             name: input.name,
@@ -542,11 +553,11 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
       description:
         "Set a goal's progress (`value`: a percent for percent goals, a count for count goals) or move it (`delta`, can be negative). Pass one.",
       inputSchema: z.object({ id, value: z.number().min(0).optional(), delta: z.number().optional() }),
-      execute: counted(rt, ({ id: goalId, value, delta }) => {
+      execute: counted(rt, ({ id: goalId, value, delta }, call) => {
         if ((value === undefined) === (delta === undefined)) {
           return Promise.resolve<Record<string, unknown>>({ error: "Pass exactly one of value or delta." });
         }
-        return change<GoalJson>(rt, {
+        return change<GoalJson>(call, {
           rpc: value !== undefined ? "SetGoalProgress" : "AdjustGoalProgress",
           payload: value !== undefined ? { id: goalId, value } : { id: goalId, delta },
           summary: "Update a goal's progress",
@@ -570,8 +581,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         itemId: id,
         amount: z.number().int().min(1).max(1000).optional(),
       }),
-      execute: counted(rt, (input) =>
-        change<{ itemTitle: string }>(rt, {
+      execute: counted(rt, (input, call) =>
+        change<{ itemTitle: string }>(call, {
           rpc: "LinkGoalItem",
           payload: input,
           summary: "Link an item to a goal",
@@ -587,8 +598,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     unlink_goal_item: tool({
       description: "Remove a habit's or task's link to a goal (the item itself stays).",
       inputSchema: z.object({ goalId: id, itemType: z.enum(["habit", "task"]), itemId: id }),
-      execute: counted(rt, (input) =>
-        change(rt, {
+      execute: counted(rt, (input, call) =>
+        change(call, {
           rpc: "UnlinkGoalItem",
           payload: input,
           summary: "Unlink an item from a goal",
@@ -603,8 +614,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     set_goal_status: tool({
       description: "Pause, resume or reopen (after completing) a goal.",
       inputSchema: z.object({ id, action: z.enum(["pause", "resume", "reopen"]) }),
-      execute: counted(rt, ({ id: goalId, action }) =>
-        change<GoalJson>(rt, {
+      execute: counted(rt, ({ id: goalId, action }, call) =>
+        change<GoalJson>(call, {
           rpc: action === "pause" ? "PauseGoal" : action === "resume" ? "ResumeGoal" : "ReopenGoal",
           payload: { id: goalId },
           summary: `${action[0]?.toUpperCase()}${action.slice(1)} a goal`,
@@ -622,11 +633,11 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     delete_goal: tool({
       description: "Delete a goal for good (its linked habits and tasks stay). Always waits for the user's go-ahead.",
       inputSchema: z.object({ id }),
-      execute: counted(rt, async ({ id: goalId }) => {
+      execute: counted(rt, async ({ id: goalId }, call) => {
         const goal = await run(rt, "GetGoal", { id: goalId });
         if (!goal.ok) return failed(goal);
         const { name } = (goal.value as GoalSummaryJson).goal;
-        return change(rt, {
+        return change(call, {
           rpc: "DeleteGoal",
           payload: { id: goalId },
           summary: `Delete goal: ${name}`,
@@ -642,8 +653,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
     create_note: tool({
       description: "Write a note for today: one line, at most 60 characters. Notes can only be written for today.",
       inputSchema: z.object({ body: z.string().trim().min(1).max(60), privacy: privacy.optional() }),
-      execute: counted(rt, ({ body, privacy: notePrivacy }) =>
-        change<NoteJson>(rt, {
+      execute: counted(rt, ({ body, privacy: notePrivacy }, call) =>
+        change<NoteJson>(call, {
           rpc: "CreateNote",
           payload: { body, date: today, ...(notePrivacy ? { privacy: notePrivacy } : {}) },
           summary: `Write note: ${body}`,
@@ -695,7 +706,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         replaceActive: z.boolean().optional(),
         privacy: privacy.optional(),
       }),
-      execute: counted(rt, async ({ minutes, label, replaceActive, privacy: sessionPrivacy }) => {
+      execute: counted(rt, async ({ minutes, label, replaceActive, privacy: sessionPrivacy }, call) => {
         const name = `${minutesLabel(minutes)} session${label ? `: ${label}` : ""}`;
         const payload = {
           minutes,
@@ -706,7 +717,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         if (replaceActive) {
           const current = await activeSession(rt);
           if (current) {
-            return change(rt, {
+            return change(call, {
               rpc: "StartSession",
               payload,
               summary: `Stop ${sessionName(current)} and start a ${name}`,
@@ -718,7 +729,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
             });
           }
         }
-        const started = await change<SessionJson>(rt, {
+        const started = await change<SessionJson>(call, {
           rpc: "StartSession",
           payload,
           summary: `Start a ${name}`,
@@ -746,7 +757,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         action: z.enum(["pause", "resume", "extend", "stop"]),
         minutes: z.number().int().min(1).max(600).optional().describe("For extend"),
       }),
-      execute: counted(rt, async ({ action, minutes }) => {
+      execute: counted(rt, async ({ action, minutes }, call) => {
         const session = await activeSession(rt);
         if (session === undefined) return { error: NOT_AVAILABLE };
         if (!session) return NO_SESSION;
@@ -768,7 +779,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
           },
           stop: { rpc: "StopSession" as const, summary: `Stop ${name}`, done: `Stopped ${name}`, verb: "Stopped" },
         }[action];
-        return change<SessionJson>(rt, {
+        return change<SessionJson>(call, {
           ...spec,
           payload: action === "extend" ? { id: session.id, minutes } : { id: session.id },
           item: { kind: "session", id: session.id, ...(session.label ? { title: session.label } : {}) },
@@ -793,8 +804,8 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
       description:
         "Create a tag. Colors: gray, red, orange, amber, green, teal, blue, indigo, violet, pink. At most 50 tags.",
       inputSchema: z.object({ name: z.string().trim().min(1).max(30), color: z.string() }),
-      execute: counted(rt, ({ name, color }) =>
-        change<TagJson>(rt, {
+      execute: counted(rt, ({ name, color }, call) =>
+        change<TagJson>(call, {
           rpc: "CreateTag",
           payload: { name, color },
           summary: `Create tag: ${name}`,
@@ -908,7 +919,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
           .max(RELAY_MESSAGE_MAX_LENGTH)
           .describe("The message, in the user's voice and words"),
       }),
-      execute: counted(rt, ({ to, message }) => rt.relays.send(to, message)),
+      execute: counted(rt, ({ to, message }, { callId }) => rt.relays.send(callId, to, message)),
     }),
     answer_relay: tool({
       description:
@@ -917,13 +928,13 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         relayId: id.describe("The relay's id, from the message in the thread or list_relays"),
         answer: z.string().trim().min(1).max(RELAY_MESSAGE_MAX_LENGTH).describe("Exactly what will be sent back"),
       }),
-      execute: counted(rt, ({ relayId, answer }) => rt.relays.answer(relayId, answer)),
+      execute: counted(rt, ({ relayId, answer }, { callId }) => rt.relays.answer(callId, relayId, answer)),
     }),
     decline_relay: tool({
       description:
         "Close a message someone passed to the user without answering, only when the user says they don't want to answer it. The other person only learns it was declined.",
       inputSchema: z.object({ relayId: id }),
-      execute: counted(rt, ({ relayId }) => rt.relays.decline(relayId)),
+      execute: counted(rt, ({ relayId }, { callId }) => rt.relays.decline(callId, relayId)),
     }),
     list_relays: tool({
       description:
@@ -946,7 +957,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
         about: z.string().min(1).max(80).describe('What it\'s about, a few words ("Real Madrid vs Barça")'),
         message: z.string().min(1).max(REMINDER_MESSAGE_MAX).describe("The reminder bubble, as they'll read it then"),
       }),
-      execute: counted(rt, (input) => rt.reminders.set(input)),
+      execute: counted(rt, (input, { callId }) => rt.reminders.set(callId, input)),
     }),
     list_reminders: tool({
       description: "The reminders still to come, soonest first, with their ids.",
@@ -995,7 +1006,7 @@ export function tiboTools(rt: ToolRuntime): ToolSet {
           description:
             "Run (approve: true) or drop (approve: false) the actions waiting for the user's go-ahead, when the user's latest message clearly answers your question about them. Never on your own judgment.",
           inputSchema: z.object({ approve: z.boolean() }),
-          execute: counted(rt, ({ approve }) => confirmPending(approve)),
+          execute: counted(rt, ({ approve }, { callId }) => confirmPending(callId, approve)),
         }),
       }
     : { ...tools, ...memoryTools, ...reminderTools, ...imageTools, ...relayTools };

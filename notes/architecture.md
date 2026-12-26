@@ -629,6 +629,17 @@ The user can send Tibo any file: images, PDFs, text and code, office documents, 
 - **Routes** (through the session-pinned proxy, the user's own agent only): `GET …/activity?before=<ms>` (threads with steps, newest first, 30 a page), `GET …/files` (the files sent in the chat, newest first, at most 500), and `GET`/`PATCH`/`DELETE …/memories[/<id>]`.
 - **Tabs**: **Overview** (default): what Tibo is doing now (`currentActivity`, `tibo/protocol.ts`: the newest running step, else thread), large, with how long and the steps so far; when free, its last thread; then the last few threads. What goes below "now" is still the user's call (the recent list is a placeholder). **Media**: photos (a grid, opening full size) and files sent in the chat. **Memory**: the same list as Settings → Tibo (`components/tibo-memory-list.tsx`), with inline editing, expiry labels, search/filter, delete, and Clear all memories. **Activity**: every thread by day, its steps on a rail with durations and details, newest first, with "Show older"; live frames are merged into the loaded pages (`hooks/use-tibo-activity.ts`).
 
+### 7.11 Picking up after a restart
+
+A Durable Object can restart at any moment (deploys, evictions). A turn that was running is carried on, no change is made twice, and nothing is dropped without saying so.
+
+- **Journal** (`tibo/journal.ts`, DO SQLite `open_turns`, `open_turn_tools`, `open_turn_bubbles`): holds only turns that haven't ended. Before each model request it saves the conversation with the model so far; for each tool call, its input, what it's about to change (its *intent*, saved before the change) and then its answer; and each bubble before it's shown (the message gets the bubble's id). A turn's rows are deleted when it ends.
+- **Changes are made once** (`domain/tibo/changes.ts`, Postgres `tibo_changes`): every change carries the key `<turn id>:<tool call id>`. The key is inserted in the change's own transaction, so asking again returns the first answer (and waits for it if it's still running). Relays, confirmed actions and usage charges are keyed too. Rows are pruned after 2 days by the maintenance sweep.
+- **Recovery** (`recover` in `TiboAgent`): `onStart` finds the open turns. With no clients connected, the SDK's keep-alive alarm wakes the agent within about 30 s. A cut-off call with an intent is made again under its key; one without is reported to the model as safe to call again. The model then continues from the saved conversation. A confirmed batch runs again under its keys; a relay turn runs again if nothing was said yet.
+- **Giving up**: after 3 restarts of the same turn, or 10 minutes after it started, `wrapUp` ends it without the model: it only looks up which changes were made, and shows them with the ones that weren't. If nothing was said or done, the message goes back to "Tibo didn't reply".
+- **Not covered**: a picture being drawn is started over, check-ins are not repeated, and a relay turn cut off after its first bubble isn't continued.
+- **Dev**: `POST …/dev/peer?user=<id>&do=crash&at=<point>` restarts that agent once at `before-change`, `after-change`, `step` or `bubble` (add `:always` for every time; no `at` clears it).
+
 ## 8. AI usage quota
 
 - Every **AI message** counts against one shared monthly quota per user:

@@ -44,17 +44,56 @@ export const failedReceipt = (call: DomainCall, reason: string): TiboReceipt => 
     : {}),
 });
 
-export class TurnLedger {
-  readonly receipts: TiboReceipt[] = [];
-  readonly held: DomainCall[] = [];
-  readonly changed = new Set<string>();
-  readonly images: TiboAttachment[] = [];
-  mutations = 0;
-  toolCalls = 0;
-  /** True once read_live or read_diary ran in this turn, gating remember() unless user explicitly asked. */
-  readUntrusted = false;
+/** The receipt of a change whose answer came back after a restart, named from the answer itself. */
+export const recoveredReceipt = (call: DomainCall, value: unknown): TiboReceipt => {
+  const answered = value as { title?: unknown; name?: unknown; habit?: { title?: unknown } } | null;
+  const title = [answered?.title, answered?.name, answered?.habit?.title].find((name) => typeof name === "string");
+  return receiptFor(call, value, !call.item?.title && title ? `${call.verb}: ${title}` : call.done);
+};
 
-  record(receipt: TiboReceipt, keys: readonly string[]) {
+export interface LedgerState {
+  readonly receipts: readonly TiboReceipt[];
+  readonly held: readonly DomainCall[];
+  readonly changed: readonly string[];
+  readonly images: readonly TiboAttachment[];
+  readonly recorded: readonly string[];
+  readonly mutations: number;
+  readonly toolCalls: number;
+  readonly readUntrusted: boolean;
+}
+
+export class TurnLedger {
+  readonly receipts: TiboReceipt[];
+  readonly held: DomainCall[];
+  readonly changed: Set<string>;
+  readonly images: TiboAttachment[];
+  /** The tool calls whose change is in `receipts` already. */
+  readonly recorded: Set<string>;
+  mutations: number;
+  toolCalls: number;
+  /** True once read_live or read_diary ran in this turn, gating remember() unless user explicitly asked. */
+  readUntrusted: boolean;
+
+  constructor(saved: LedgerState | null = null) {
+    this.receipts = [...(saved?.receipts ?? [])];
+    this.held = [...(saved?.held ?? [])];
+    this.changed = new Set(saved?.changed);
+    this.images = [...(saved?.images ?? [])];
+    this.recorded = new Set(saved?.recorded);
+    this.mutations = saved?.mutations ?? 0;
+    this.toolCalls = saved?.toolCalls ?? 0;
+    this.readUntrusted = saved?.readUntrusted ?? false;
+  }
+
+  save(): LedgerState {
+    return { ...this, changed: [...this.changed], recorded: [...this.recorded] };
+  }
+
+  record(receipt: TiboReceipt, keys: readonly string[], callId?: string) {
+    if (callId) {
+      if (this.recorded.has(callId)) return;
+      this.recorded.add(callId);
+    }
     this.mutations += 1;
     this.receipts.push(receipt);
     for (const key of keys) this.changed.add(key);
