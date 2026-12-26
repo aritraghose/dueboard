@@ -70,6 +70,8 @@ export class TurnLedger {
   /** The tool calls whose change is in `receipts` already. */
   readonly recorded: Set<string>;
   mutations: number;
+  /** Changes started and not answered yet: the model can ask for several at once. */
+  making = 0;
   toolCalls: number;
   /** True once read_live or read_diary ran in this turn, gating remember() unless user explicitly asked. */
   readUntrusted: boolean;
@@ -86,7 +88,8 @@ export class TurnLedger {
   }
 
   save(): LedgerState {
-    return { ...this, changed: [...this.changed], recorded: [...this.recorded] };
+    const { making: _, ...state } = this;
+    return { ...state, changed: [...this.changed], recorded: [...this.recorded] };
   }
 
   record(receipt: TiboReceipt, keys: readonly string[], callId?: string) {
@@ -100,7 +103,7 @@ export class TurnLedger {
   }
 
   get overBulkLimit() {
-    return this.mutations + this.held.length >= BULK_LIMIT;
+    return this.mutations + this.making + this.held.length >= BULK_LIMIT;
   }
 }
 

@@ -134,7 +134,10 @@ const change = async <A>(
     };
   }
   rt.log.intend(rt.callId, { kind: "domain", call: stored });
+  // Taken before the change is made, so changes asked for together count toward the limit too.
+  rt.ledger.making += 1;
   const result = await run(rt, call.rpc, call.payload, rt.log.key(rt.callId));
+  rt.ledger.making -= 1;
   if (!result.ok) return failed(result);
   const value = result.value as A;
   rt.ledger.record(receiptFor(stored, value, receipt ? receipt(value) : call.done), call.keys, rt.callId);
