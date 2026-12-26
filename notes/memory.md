@@ -100,6 +100,8 @@ Index `(status, expires_at, updated_at)`. `message_chunks` is removed completely
 
 Use AI SDK structured output (`generateText` with `Output.object(...)` Zod schema — no fragile `parseModelJson`) and a **two-regime reconcile design**:
 
+*Schema limits (Dec 27):* Gemini refuses the two extraction schemas (`InlineExtractSchema`, `CandidateSchema`) with "too many states for serving" when their nested length, array and range limits are sent as constraints. `modelSchema` sends them with those limits as descriptions instead, and the zod schema still checks the answer, so one outside the limits fails the run and is retried. The note, reconcile and consolidate schemas are accepted with their limits and go as they are.
+
 1. **Small-memory single-call path (`activeCount <= 40`):**
    - Pass the user's active non-expired memories (`E1..En`, ~15–20 tokens each → ≤800 tokens total, ~$0.0002 on Flash-Lite) directly in the extraction prompt.
    - One Flash-Lite call outputs typed operations directly:

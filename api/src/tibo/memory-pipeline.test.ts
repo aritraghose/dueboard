@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { asSchema } from "ai";
 import type { DecisionRunner } from "../safety.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { EMBEDDING_DIMENSIONS } from "./embeddings.ts";
@@ -14,10 +15,16 @@ import {
   summaryVectorId,
 } from "./memory.ts";
 import {
+  CandidateSchema,
+  ConsolidateSchema,
   type ExtractGateLog,
+  InlineExtractSchema,
   type MemoryAgentRpc,
   type MemoryPipelineEnv,
+  modelSchema,
+  NoteSchema,
   type PipelineModels,
+  ReconcileSchema,
   runMemoryPipeline,
 } from "./memory-pipeline.ts";
 import {
@@ -29,6 +36,7 @@ import {
   INLINE_RECONCILE_LIMIT,
   SETTLE_MS,
 } from "./memory-rules.ts";
+import { TIBO_MEMORY_KINDS } from "./protocol.ts";
 import { Thread } from "./thread.ts";
 
 function createSql(): SqlStorage {
@@ -183,6 +191,77 @@ function seedUserMessages(thread: Thread, count: number, startAt = T0 - 2 * 3600
   }
   return ids;
 }
+
+describe("modelSchema", () => {
+  test("sends no size or range constraints, which Gemini refuses as too many states", async () => {
+    for (const schema of [InlineExtractSchema, CandidateSchema]) {
+      const sent = JSON.stringify(await modelSchema(schema as typeof CandidateSchema).jsonSchema);
+      expect(sent).not.toMatch(/"(min|max)(Length|Items|imum)"/);
+    }
+  });
+
+  test("tells the model the limits, keeping types, enums and required fields", async () => {
+    expect(await modelSchema(CandidateSchema).jsonSchema).toMatchObject({
+      properties: {
+        memories: {
+          description: "at most 30 items",
+          items: {
+            required: ["text", "kind", "importance"],
+            properties: {
+              text: { type: "string", description: "at least 3 characters, at most 400 characters" },
+              kind: { type: "string", enum: [...TIBO_MEMORY_KINDS] },
+              importance: { type: "integer", description: "minimum 2, maximum 3" },
+              sources: { type: "array", items: { type: "integer" } },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  const memory = { text: "Has a cat.", kind: "fact", importance: 2, sources: [1] };
+  const operation = { ...memory, action: "add" };
+  const merge = { keep: "M1", drop: ["M2"], text: "Has two cats." };
+  const decision = { new: "N1", action: "update", existing: ["E1"] };
+  const long = "x".repeat(401);
+  // Checks an answer the way a real call does, with the two simplified schemas wrapped as they're sent.
+  const accepts = async (schema: unknown, value: unknown) => {
+    const simplified = schema === InlineExtractSchema || schema === CandidateSchema;
+    const sent = simplified ? modelSchema(schema as typeof CandidateSchema) : asSchema(schema as typeof NoteSchema);
+    return (await sent.validate!(value)).success;
+  };
+
+  test("accepts answers at the limits and fills defaults", async () => {
+    expect(await accepts(NoteSchema, { note: "x".repeat(1500), memorable: true })).toBe(true);
+    expect(await accepts(InlineExtractSchema, { operations: Array(30).fill(operation) })).toBe(true);
+    expect(await accepts(CandidateSchema, { memories: Array(30).fill(memory) })).toBe(true);
+    expect(await accepts(ReconcileSchema, { decisions: [decision] })).toBe(true);
+    expect(await accepts(ConsolidateSchema, { merges: Array(20).fill(merge) })).toBe(true);
+    expect(await modelSchema(InlineExtractSchema).validate!({ operations: [{ action: "confirm" }] })).toEqual({
+      success: true,
+      value: { operations: [{ action: "confirm", sources: [], targets: [] }] },
+    });
+  });
+
+  test.each([
+    ["empty note", NoteSchema, { note: "", memorable: true }],
+    ["long note", NoteSchema, { note: "x".repeat(1501), memorable: true }],
+    ["31 operations", InlineExtractSchema, { operations: Array(31).fill(operation) }],
+    ["long operation text", InlineExtractSchema, { operations: [{ ...operation, text: long }] }],
+    ["short operation text", InlineExtractSchema, { operations: [{ ...operation, text: "x" }] }],
+    ["operation importance 1", InlineExtractSchema, { operations: [{ ...operation, importance: 1 }] }],
+    ["operation importance 2.5", InlineExtractSchema, { operations: [{ ...operation, importance: 2.5 }] }],
+    ["31 candidates", CandidateSchema, { memories: Array(31).fill(memory) }],
+    ["long candidate text", CandidateSchema, { memories: [{ ...memory, text: long }] }],
+    ["candidate importance 4", CandidateSchema, { memories: [{ ...memory, importance: 4 }] }],
+    ["long reconcile text", ReconcileSchema, { decisions: [{ ...decision, text: long }] }],
+    ["21 merges", ConsolidateSchema, { merges: Array(21).fill(merge) }],
+    ["merge dropping nothing", ConsolidateSchema, { merges: [{ ...merge, drop: [] }] }],
+    ["long merge text", ConsolidateSchema, { merges: [{ ...merge, text: long }] }],
+  ])("refuses an answer with %s", async (_name, schema, value) => {
+    expect(await accepts(schema, value)).toBe(false);
+  });
+});
 
 describe("memory.run pre-extraction gate and score logging", () => {
   test("skips Flash-Lite extraction when gate score < EXTRACT_GATE_THRESHOLD, advances extracted_seq, and logs score", async () => {

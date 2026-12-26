@@ -1,6 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 
-import { type FilePart, generateText, Output, type TextPart } from "ai";
+import type { JSONSchema7 } from "@ai-sdk/provider";
+import { asSchema, type FilePart, generateText, jsonSchema, Output, type Schema, type TextPart } from "ai";
 import { z } from "zod";
 import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import {
@@ -98,7 +99,7 @@ export interface ExtractGateLog {
 
 export interface PipelineModels {
   readonly generateStructured: <T>(input: {
-    readonly schema: z.ZodType<T>;
+    readonly schema: z.ZodType<T> | Schema<T>;
     readonly system: string;
     readonly prompt: string | (TextPart | FilePart)[];
     readonly label: string;
@@ -136,7 +137,7 @@ export type MemoryPipelineOutcome =
     }
   | { readonly status: "retry"; readonly delaySeconds?: number; readonly error: string };
 
-const NoteSchema = z.object({
+export const NoteSchema = z.object({
   note: z.string().min(1).max(1500),
   memorable: z.boolean(),
 });
@@ -152,11 +153,11 @@ const InlineOperationSchema = z.object({
   targets: z.array(z.string()).default([]),
 });
 
-const InlineExtractSchema = z.object({
+export const InlineExtractSchema = z.object({
   operations: z.array(InlineOperationSchema).max(30),
 });
 
-const CandidateSchema = z.object({
+export const CandidateSchema = z.object({
   memories: z
     .array(
       z.object({
@@ -171,7 +172,7 @@ const CandidateSchema = z.object({
     .max(30),
 });
 
-const ReconcileSchema = z.object({
+export const ReconcileSchema = z.object({
   decisions: z.array(
     z.object({
       new: z.string(),
@@ -182,7 +183,7 @@ const ReconcileSchema = z.object({
   ),
 });
 
-const ConsolidateSchema = z.object({
+export const ConsolidateSchema = z.object({
   merges: z
     .array(
       z.object({
@@ -195,6 +196,51 @@ const ConsolidateSchema = z.object({
     )
     .max(20),
 });
+
+const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+
+/** Copies a JSON schema with its size and range limits written as descriptions instead of constraints. */
+function withoutLimits(node: JSONSchema7): JSONSchema7 {
+  const { minLength, maxLength, minItems, maxItems, minimum, maximum, properties, items, anyOf, ...rest } = node;
+  const { description, ...kept } = rest;
+  const limits = [
+    ...(minLength !== undefined ? [`at least ${count(minLength, "character")}`] : []),
+    ...(maxLength !== undefined ? [`at most ${count(maxLength, "character")}`] : []),
+    ...(minItems !== undefined ? [`at least ${count(minItems, "item")}`] : []),
+    ...(maxItems !== undefined ? [`at most ${count(maxItems, "item")}`] : []),
+    // Zod bounds every integer by the safe-integer range, which says nothing worth telling the model.
+    ...(minimum !== undefined && minimum > Number.MIN_SAFE_INTEGER ? [`minimum ${minimum}`] : []),
+    ...(maximum !== undefined && maximum < Number.MAX_SAFE_INTEGER ? [`maximum ${maximum}`] : []),
+  ].join(", ");
+  const text = [description, limits].filter(Boolean).join(" ");
+  const inner = <T extends JSONSchema7 | boolean>(child: T) =>
+    typeof child === "boolean" ? child : withoutLimits(child as JSONSchema7);
+  return {
+    ...kept,
+    ...(text ? { description: text } : {}),
+    ...(properties
+      ? { properties: Object.fromEntries(Object.entries(properties).map(([name, child]) => [name, inner(child)])) }
+      : {}),
+    ...(items !== undefined ? { items: Array.isArray(items) ? items.map(inner) : inner(items) } : {}),
+    ...(anyOf ? { anyOf: anyOf.map(inner) } : {}),
+  };
+}
+
+/**
+ * The schema to send for a zod schema too complex for Gemini, which refuses a request whose nested
+ * length and range limits make "too many states for serving". The model reads the limits as
+ * descriptions and the zod schema enforces them on the answer: one outside them fails the call.
+ * Schemas Gemini accepts go as they are, so it keeps to the limits while writing.
+ */
+export function modelSchema<T>(schema: z.ZodType<T>): Schema<T> {
+  const full = asSchema(schema);
+  return jsonSchema<T>(async () => withoutLimits(await full.jsonSchema), {
+    validate: async (value) => {
+      const parsed = await schema.safeParseAsync(value);
+      return parsed.success ? { success: true, value: parsed.data } : { success: false, error: parsed.error };
+    },
+  });
+}
 
 export const EXTRACT_GATE_QUESTIONS: DecisionQuestions = {
   memorable: {
@@ -467,7 +513,7 @@ export async function runMemoryPipeline(
                   transcript,
                 ].join("\n");
                 const parsed = await models.generateStructured({
-                  schema: InlineExtractSchema,
+                  schema: modelSchema(InlineExtractSchema),
                   system: inlineExtractSystem(plan.firstName),
                   prompt,
                   label: "inline-extract",
@@ -565,7 +611,7 @@ export async function runMemoryPipeline(
               // Regime 2 (>40 memories): 2-step extract + single batch embed + Vectorize + recent SQLite rows + reconcile.
               if (takeModelCall()) {
                 const extracted = await models.generateStructured({
-                  schema: CandidateSchema,
+                  schema: modelSchema(CandidateSchema),
                   system: extractCandidatesSystem(plan.firstName),
                   prompt: `Messages, oldest first:\n${transcript}`,
                   label: "extract-candidates",
