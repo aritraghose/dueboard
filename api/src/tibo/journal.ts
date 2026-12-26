@@ -171,6 +171,7 @@ export const canResume = (turn: OpenTurn, now: number) =>
 /** One open turn's saved steps. */
 export class TurnLog {
   private readonly started = new Set<string>();
+  private readonly running = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly sql: SqlStorage,
@@ -200,6 +201,18 @@ export class TurnLog {
 
   reach(stage: TurnStage) {
     this.sql.exec(`UPDATE open_turns SET stage = ? WHERE id = ?`, stage, this.id);
+  }
+
+  /** Runs one call, so `idle` can wait for it. */
+  track<T>(callId: string, call: Promise<T>): Promise<T> {
+    const done = call.finally(() => this.running.delete(callId));
+    this.running.set(callId, done);
+    return done;
+  }
+
+  /** Waits for the calls still running. */
+  async idle() {
+    await Promise.allSettled(this.running.values());
   }
 
   /** Saves the conversation with the model so far, before each request. It covers the calls up to here. */
@@ -340,16 +353,20 @@ export function journaled(tools: ToolSet, log: TurnLog, ledger: TurnLedger, refs
         name,
         {
           ...entry,
-          execute: async (input: unknown, options: ToolExecutionOptions<never>) => {
-            log.start(options.toolCallId, name, input);
-            try {
-              const output: unknown = await execute(input as never, options);
-              log.finished(options.toolCallId, output, ledger, refs());
-              return output;
-            } catch (error) {
-              log.finished(options.toolCallId, { error: "That failed." }, ledger, refs());
-              throw error;
-            }
+          execute: (input: unknown, options: ToolExecutionOptions<never>) => {
+            const { toolCallId } = options;
+            const run = async () => {
+              log.start(toolCallId, name, input);
+              try {
+                const output: unknown = await execute(input as never, options);
+                log.finished(toolCallId, output, ledger, refs());
+                return output;
+              } catch (error) {
+                log.finished(toolCallId, { error: "That failed." }, ledger, refs());
+                throw error;
+              }
+            };
+            return log.track(toolCallId, run());
           },
         },
       ];
@@ -358,7 +375,7 @@ export function journaled(tools: ToolSet, log: TurnLog, ledger: TurnLedger, refs
 }
 
 export const CARRY_ON =
-  "[The app restarted while you were replying, so this isn't from the user. They already have everything you wrote above. Continue from there with only what's still missing: no apology, no repeating. If nothing is missing, answer with a single short closing line.]";
+  "[You were cut off while replying, so this isn't from the user. They already have everything you wrote above. Continue from there with only what's still missing: no apology, no repeating. If nothing is missing, answer with a single short closing line.]";
 
 /** The messages of a step a restart cut off, rebuilt from its saved calls and bubbles. */
 export function cutOffStep(

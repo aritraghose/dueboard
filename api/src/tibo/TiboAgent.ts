@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import { Agent, type Connection, type ConnectionContext, getAgentByName, type WSMessage } from "agents";
-import { asSchema, generateText, isStepCount, streamText, type ToolSet, tool } from "ai";
+import { asSchema, generateText, isStepCount, type ModelMessage, streamText, type ToolSet, tool } from "ai";
 import { z } from "zod";
 import type { AgentEnv } from "../AgentWorker.ts";
 import { AI_MODELS, modelForFamily } from "../domain/core/ai-models.ts";
@@ -173,6 +173,7 @@ import {
 } from "./relays.ts";
 import { MAX_PENDING_REMINDERS, REMINDER_LATE_MS, ReminderStore, reminderInstant, reminderWhen } from "./reminders.ts";
 import { todaySnapshot } from "./snapshot.ts";
+import { retryCost, STREAM_RETRIES, streamRetryDelay } from "./stream-rules.ts";
 import { type MessageMeta, Thread } from "./thread.ts";
 import { type RelayTools, tiboTools } from "./tools.ts";
 import type { DayJson, SessionJson } from "./views.ts";
@@ -222,7 +223,14 @@ interface RelayRetry {
   readonly attempt: number;
 }
 
-type DevCrashPoint = "before-change" | "after-change" | "step" | "bubble" | `${string}:always`;
+type DevCrashPoint =
+  | "before-change"
+  | "after-change"
+  | "step"
+  | "bubble"
+  | "drop-tool"
+  | "drop-text"
+  | `${string}:always`;
 
 interface CheckInTrigger {
   readonly id: string;
@@ -852,7 +860,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     return { ok: true };
   }
 
-  /** Development only: restarts this agent, once, the next time a turn gets to `point`. */
+  /** Development only: restarts this agent or drops the model, once, when a turn gets to `point`. */
   devCrash(point: DevCrashPoint | null) {
     if (!this.dev) throw new Error("Development only");
     if (point) this.proactive.set("dev_crash", point);
@@ -868,6 +876,17 @@ export class TiboAgent extends Agent<AgentEnv> {
     await this.ctx.storage.sync();
     this.ctx.abort("Crashed on purpose");
     await new Promise(() => {});
+  }
+
+  /** Development only: loses the model once, after its first tool answer or its first bubble. */
+  private devDropAt(part: string, emitted: number) {
+    const at = this.proactive.get("dev_crash");
+    const drops =
+      (at?.startsWith("drop-tool") && part === "tool-result") ||
+      (at?.startsWith("drop-text") && part === "text-delta" && emitted > 0);
+    if (!drops) return;
+    if (!at?.endsWith(":always")) this.proactive.clear("dev_crash");
+    throw new TypeError("Dropped on purpose");
   }
 
   private devDomain(): DomainBinding {
@@ -1573,6 +1592,19 @@ export class TiboAgent extends Agent<AgentEnv> {
     }
   }
 
+  private showBubble(turnId: string, { id, said }: SavedBubble, model?: AiModel): TiboMessage {
+    const attachments = typeof said === "string" ? [] : this.files.claim([said.picture.id], id);
+    const message = this.thread.add({
+      id,
+      role: "tibo",
+      body: typeof said === "string" ? said : "",
+      turnId,
+      meta: { ...(model ? { model } : {}), ...(attachments.length > 0 ? { attachments } : {}) },
+    });
+    this.send({ type: "bubble", message });
+    return message;
+  }
+
   private async chargeReply(turnId: string) {
     const after = await usageClient(this.env.DOMAIN)
       .record(this.name, AI_UNITS_PER_MESSAGE, "tibo_reply", turnId, `usage:${turnId}`)
@@ -1658,7 +1690,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     make: boolean,
     confirmed: ReadonlyMap<string, unknown>,
   ): Promise<unknown> {
-    if (!intent) return { error: "A restart cut this off. It's safe to call again if it's still needed." };
+    if (!intent) return { error: "This was cut off. It's safe to call again if it's still needed." };
     if (intent.kind === "domain") {
       const { call } = intent;
       const result = await this.changeOnce(call, key, make);
@@ -1739,15 +1771,20 @@ export class TiboAgent extends Agent<AgentEnv> {
     tools: ToolSet,
     ledger: TurnLedger,
     act?: Activity,
-    saving?: { readonly log: TurnLog; readonly refs: MemoryRefs },
+    saving?: {
+      readonly log: TurnLog;
+      readonly refs: MemoryRefs;
+    },
   ): Promise<boolean> {
     const log = saving?.log;
     const before = log?.bubbles() ?? [];
-    const carried = log?.messages() ?? [];
-    const stepsBefore = log?.stepsTaken ?? 0;
-    let step = stepsBefore;
+    let step = 0;
+    let emitted = before.length;
     const bubbles = new Channel<SavedBubble>();
-    const say = (said: Said) => bubbles.put(log?.say(step, said) ?? { id: crypto.randomUUID(), step, said });
+    const say = (said: Said) => {
+      emitted += 1;
+      bubbles.put(log?.say(step, said) ?? { id: crypto.randomUUID(), step, said });
+    };
     let picturesShown = before.filter((bubble) => typeof bubble.said !== "string").length;
     const showPictures = () => {
       if (picturesShown >= ledger.images.length) return;
@@ -1769,7 +1806,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       if (phase?.kind === "thinking" && summary.trim()) phase.step.set({ detail: thinkingDetail(summary) });
     };
     const toolSteps = new Map<string, { step: Activity; receipts: number; held: number }>();
-    const splitter = new BubbleSplitter(Math.max(1, TIBO_MAX_BUBBLES - before.length));
+    let splitter = new BubbleSplitter(TIBO_MAX_BUBBLES);
     let reacted = false;
     const takeReaction = () => {
       const emoji = splitter.takeReaction();
@@ -1781,104 +1818,155 @@ export class TiboAgent extends Agent<AgentEnv> {
       this.send({ type: "reaction", messageId: message.id, emoji });
     };
 
-    // A model that goes silent would hold up every later message, so it's stopped and the turn fails.
-    const stalled = new AbortController();
+    // A model that goes silent would hold up every later message, so it's stopped, tried once more, and
+    // then the turn fails.
+    let stalledOn: "model" | "tool" | null = null;
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
-    let toolsRunning = 0;
-    const watch = () => {
-      clearTimeout(stallTimer);
-      stallTimer = setTimeout(
-        () => stalled.abort(new Error("The model stopped responding")),
-        toolsRunning > 0 ? TOOL_STALL_MS : MODEL_STALL_MS,
-      );
-    };
-    watch();
-    const result = streamText({
-      model: languageModel(this.env, model, this.name),
-      abortSignal: stalled.signal,
-      system: context.system,
-      messages: [...context.messages, ...carried],
-      tools,
-      stopWhen: isStepCount(Math.max(1, MAX_TOOL_STEPS - stepsBefore)),
-      prepareStep: async ({ responseMessages, stepNumber }) => {
-        saving?.log.checkpoint([...carried, ...responseMessages], stepsBefore + stepNumber, ledger, saving.refs.save());
-        if (this.dev && saving && stepNumber > 0) await this.devCrashAt("step");
-        return undefined;
-      },
-      providerOptions: modelOptions(model, "reply", { summary: act !== undefined }),
-    });
-    let capped = false;
-    let stepStarted = Date.now();
-    let thought = "";
-    const produce = (async () => {
-      showPictures();
-      for await (const part of result.fullStream) {
-        if (part.type === "error") throw part.error;
-        if (part.type === "abort") throw new Error(part.reason ?? "The model stopped responding");
-        if (part.type === "tool-call") {
-          toolsRunning += 1;
-          if (!part.invalid) log?.signed(part.toolCallId, part.toolName, part.input, part.providerMetadata);
-        }
-        if (part.type === "tool-result" || part.type === "tool-error") toolsRunning -= 1;
-        watch();
-        if (part.type === "start-step") {
-          step += 1;
-          stepStarted = Date.now();
-          thought = "";
-          enter("thinking");
-        }
-        if (part.type === "reasoning-delta") thought += part.text;
-        if (part.type === "reasoning-end") noteThought(thought);
-        if (part.type === "tool-call" && part.toolName === "make_image") {
-          for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) say(bubble);
-        }
-        if (part.type === "tool-call" && act) {
-          leave();
-          toolSteps.set(part.toolCallId, {
-            step: act.step("tool", toolLabel(part.toolName)),
-            receipts: ledger.receipts.length,
-            held: ledger.held.length,
-          });
-        }
-        if (part.type === "tool-result" || part.type === "tool-error") {
-          const tool = toolSteps.get(part.toolCallId);
-          toolSteps.delete(part.toolCallId);
-          if (tool && part.type === "tool-error") tool.step.end("failed");
-          else if (tool) {
-            const made = ledger.receipts.slice(tool.receipts).map((receipt) => receipt.text);
-            const held = ledger.held.length > tool.held ? ["Waiting for your go-ahead"] : [];
-            tool.step.end("done", [...made, ...held].join("; ") || undefined);
+    /** One request to the model and the steps that follow, from wherever the saved turn stands. */
+    const stream = async () => {
+      const carried: ModelMessage[] = log?.messages() ?? [];
+      const stepsBefore = log?.stepsTaken ?? 0;
+      step = stepsBefore;
+      splitter = new BubbleSplitter(Math.max(1, TIBO_MAX_BUBBLES - emitted));
+      stalledOn = null;
+      const halt = new AbortController();
+      let toolsRunning = 0;
+      const watch = () => {
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(
+          () => {
+            stalledOn = toolsRunning > 0 ? "tool" : "model";
+            halt.abort(new Error("The model stopped responding"));
+          },
+          toolsRunning > 0 ? TOOL_STALL_MS : MODEL_STALL_MS,
+        );
+      };
+      watch();
+      try {
+        const result = streamText({
+          model: languageModel(this.env, model, this.name),
+          abortSignal: halt.signal,
+          system: context.system,
+          messages: [...context.messages, ...carried],
+          tools,
+          stopWhen: isStepCount(Math.max(1, MAX_TOOL_STEPS - stepsBefore)),
+          prepareStep: async ({ responseMessages, stepNumber }) => {
+            saving?.log.checkpoint(
+              [...carried, ...responseMessages],
+              stepsBefore + stepNumber,
+              ledger,
+              saving.refs.save(),
+            );
+            if (this.dev && saving && stepNumber > 0) await this.devCrashAt("step");
+            return undefined;
+          },
+          providerOptions: modelOptions(model, "reply", { summary: act !== undefined }),
+        });
+        let capped = false;
+        let stepStarted = Date.now();
+        let thought = "";
+        showPictures();
+        for await (const part of result.fullStream) {
+          if (this.dev && log) this.devDropAt(part.type, emitted);
+          if (part.type === "error") throw part.error;
+          if (part.type === "abort") throw new Error(part.reason ?? "The model stopped responding");
+          if (part.type === "tool-call") {
+            toolsRunning += 1;
+            if (!part.invalid) log?.signed(part.toolCallId, part.toolName, part.input, part.providerMetadata);
           }
-          showPictures();
+          if (part.type === "tool-result" || part.type === "tool-error") toolsRunning -= 1;
+          watch();
+          if (part.type === "start-step") {
+            step += 1;
+            stepStarted = Date.now();
+            thought = "";
+            enter("thinking");
+          }
+          if (part.type === "reasoning-delta") thought += part.text;
+          if (part.type === "reasoning-end") noteThought(thought);
+          if (part.type === "tool-call" && part.toolName === "make_image") {
+            for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) say(bubble);
+          }
+          if (part.type === "tool-call" && act) {
+            leave();
+            toolSteps.set(part.toolCallId, {
+              step: act.step("tool", toolLabel(part.toolName)),
+              receipts: ledger.receipts.length,
+              held: ledger.held.length,
+            });
+          }
+          if (part.type === "tool-result" || part.type === "tool-error") {
+            const tool = toolSteps.get(part.toolCallId);
+            toolSteps.delete(part.toolCallId);
+            if (tool && part.type === "tool-error") tool.step.end("failed");
+            else if (tool) {
+              const made = ledger.receipts.slice(tool.receipts).map((receipt) => receipt.text);
+              const held = ledger.held.length > tool.held ? ["Waiting for your go-ahead"] : [];
+              tool.step.end("done", [...made, ...held].join("; ") || undefined);
+            }
+            showPictures();
+          }
+          if (part.type === "text-delta") {
+            enter("writing");
+            for (const bubble of splitter.push(part.text)) say(bubble);
+            takeReaction();
+          }
+          if (part.type === "finish-step") {
+            logModelUsage(model, "reply", part.usage, Date.now() - stepStarted, step);
+            for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) say(bubble);
+            capped = part.finishReason === "tool-calls";
+          }
         }
-        if (part.type === "text-delta") {
-          enter("writing");
-          for (const bubble of splitter.push(part.text)) say(bubble);
-          takeReaction();
+        showPictures();
+        for (const bubble of splitter.finish()) say(bubble);
+        takeReaction();
+        if (capped) say(QUIET_BUBBLES.capped);
+        else if (emitted === 0 && (ledger.receipts.length > 0 || ledger.held.length > 0)) {
+          say(ledger.held.length > 0 ? QUIET_BUBBLES.held : QUIET_BUBBLES.done);
         }
-        if (part.type === "finish-step") {
-          logModelUsage(model, "reply", part.usage, Date.now() - stepStarted, step);
-          for (const bubble of splitter.push(`\n${BUBBLE_DELIMITER}\n`)) say(bubble);
-          capped = part.finishReason === "tool-calls";
-        }
+      } finally {
+        clearTimeout(stallTimer);
+        // Whatever ended it, nothing more may come of this request.
+        halt.abort();
       }
-      showPictures();
-      for (const bubble of splitter.finish()) say(bubble);
-      takeReaction();
-      if (capped) say(QUIET_BUBBLES.capped);
-      else if (!splitter.emittedAny && before.length === 0 && (ledger.receipts.length > 0 || ledger.held.length > 0)) {
-        say(ledger.held.length > 0 ? QUIET_BUBBLES.held : QUIET_BUBBLES.done);
+    };
+
+    const produce = (async () => {
+      let spent = 0;
+      for (;;) {
+        try {
+          await stream();
+          break;
+        } catch (error) {
+          spent += retryCost(error, stalledOn);
+          // Without a log there's no knowing what the model already said, so only an unsaid reply starts over.
+          if (spent > STREAM_RETRIES || (!log && emitted > 0)) throw error;
+          console.warn("Tibo's model dropped out; trying again", { spent, step }, error);
+          leave();
+          if (saving) {
+            await saving.log.idle();
+            await this.settleCalls(saving.log, ledger, true, new Map());
+          }
+          for (const tool of toolSteps.values()) tool.step.end();
+          toolSteps.clear();
+          await sleep(streamRetryDelay(spent));
+        }
       }
       log?.reach("written");
-    })()
-      .finally(() => clearTimeout(stallTimer))
-      .then(
-        () => bubbles.close(),
-        (error: unknown) => bubbles.close(error),
-      );
+    })().then(
+      () => bubbles.close(),
+      (error: unknown) => bubbles.close(error),
+    );
 
     try {
-      return await this.deliver(bubbles, { turnId, model, answering, ledger, log, reacted: () => reacted });
+      return await this.deliver(bubbles, {
+        turnId,
+        model,
+        answering,
+        ledger,
+        log,
+        reacted: () => reacted,
+      });
     } finally {
       await produce;
       leave();
@@ -1942,21 +2030,12 @@ export class TiboAgent extends Agent<AgentEnv> {
         const { id, said } = next.value;
         // Also came through the channel, when the model wrote it after the saved ones were read.
         if (!waiting && queued.has(id)) continue;
-        const picture = typeof said === "string" ? null : said.picture;
-        const wait = picture ? 0 : typingDelayMs(said as string) - (Date.now() - typingSince);
+        const wait = typeof said === "string" ? typingDelayMs(said) - (Date.now() - typingSince) : 0;
         if (wait > 0) await sleep(wait);
-        const attachments = picture ? this.files.claim([picture.id], id) : [];
-        const message = this.thread.add({
-          id,
-          role: "tibo",
-          body: picture ? "" : (said as string),
-          turnId,
-          meta: { ...(model ? { model } : {}), ...(attachments.length > 0 ? { attachments } : {}) },
-        });
+        const message = this.showBubble(turnId, next.value, model);
         delivered += 1;
         if (answering) this.markAnswered(answering.seq);
         lastBubbleId = message.id;
-        this.send({ type: "bubble", message });
         if (this.dev && log) await this.devCrashAt("bubble");
         typingSince = Date.now();
         if (queue.length > 0 || !bubbles.drained) this.send({ type: "typing", on: true });

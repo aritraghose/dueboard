@@ -638,7 +638,8 @@ A Durable Object can restart at any moment (deploys, evictions). A turn that was
 - **Recovery** (`recover` in `TiboAgent`): `onStart` finds the open turns. With no clients connected, the SDK's keep-alive alarm wakes the agent within about 30 s. A cut-off call with an intent is made again under its key; one without is reported to the model as safe to call again. The model then continues from the saved conversation. A confirmed batch runs again under its keys; a relay turn runs again if nothing was said yet.
 - **Giving up**: after 3 restarts of the same turn, or 10 minutes after it started, `wrapUp` ends it without the model: it only looks up which changes were made, and shows them with the ones that weren't. If nothing was said or done, the message goes back to "Tibo didn't reply".
 - **Not covered**: a picture being drawn is started over, check-ins are not repeated, and a relay turn cut off after its first bubble isn't continued.
-- **Dev**: `POST …/dev/peer?user=<id>&do=crash&at=<point>` restarts that agent once at `before-change`, `after-change`, `step` or `bubble` (add `:always` for every time; no `at` clears it).
+- **Model drops** (`tibo/stream-rules.ts`): a reply whose model drops out partway asks again from the journal, inside the same turn, after 1 s and then 3 s. A model silent for 2 minutes gets one more try; a hanging tool or an error the provider calls final gets none. Shown bubbles and finished tool calls are kept. Only then does Tibo say the reply broke off. Requests that fail before anything streams are retried by the AI SDK.
+- **Dev**: `POST …/dev/peer?user=<id>&do=crash&at=<point>` restarts that agent once at `before-change`, `after-change`, `step` or `bubble` (add `:always` for every time; no `at` clears it). `drop-tool` and `drop-text` lose the model instead.
 
 ## 8. AI usage quota
 
