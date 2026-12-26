@@ -1,0 +1,173 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f52ce84b-4c0b-4390-9ce0-65c276aed29d",
+  "prevIds": [
+    "a9025242-b7f3-4bb8-a48b-3e2d1acc8efb"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "tibo_changes"
+      ],
+      "writes": [
+        "s|tbl|public.tibo_changes",
+        "n|tbl|public.tibo_changes",
+        "e|tbl|public.tibo_changes",
+        "n|rel|public.tibo_changes",
+        "n|type|public.tibo_changes",
+        "n|rel|public.tibo_changes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tibo_changes",
+        "tibo_changes_created_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.tibo_changes_created_at_idx",
+        "n|idx|public.tibo_changes_created_at_idx",
+        "e|idx|public.tibo_changes_created_at_idx",
+        "n|rel|public.tibo_changes_created_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tibo_changes",
+        "n|sch|public",
+        "n|col|public.tibo_changes.created_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "tibo_changes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tibo_changes",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tibo_changes",
+        "name": "key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tibo_changes",
+        "name": "result",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tibo_changes",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tibo_changes",
+        "name": "tibo_changes_created_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tibo_changes",
+        "name": "tibo_changes_pkey",
+        "columns": [
+          "user_id",
+          "key"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tibo_changes",
+        "name": "tibo_changes_key_length",
+        "value": "char_length(\"key\") between 1 and 256",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

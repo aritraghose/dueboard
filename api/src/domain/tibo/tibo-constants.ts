@@ -43,3 +43,6 @@ export const TIBO_DEADLINE_NUDGE_TIME = "15:00";
 
 export const TIBO_EVENT_KIND = ["settings_changed"] as const;
 export type TiboEventKind = (typeof TIBO_EVENT_KIND)[number];
+
+/** A turn's id and a tool call's id, with room to spare. */
+export const TIBO_CHANGE_KEY_MAX = 256;

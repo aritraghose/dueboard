@@ -63,6 +63,7 @@ import {
   TASK_STATUS,
   TASK_TITLE_MAX_LENGTH,
   type TagColor,
+  TIBO_CHANGE_KEY_MAX,
   TIBO_EVENING_TIME_DEFAULT,
   TIBO_EVENING_TIMES,
   TIBO_EVENT_KIND,
@@ -671,6 +672,22 @@ export const TiboEvents = pgTable(
   (t) => [
     index("tibo_events_created_at_idx").on(t.createdAt),
     check("tibo_events_kind", sql`${t.kind} in (${sql.raw(TIBO_EVENT_KIND.map((kind) => `'${kind}'`).join(", "))})`),
+  ],
+);
+
+/** Changes Tibo made, by the key he gave each one, so asking twice after a restart makes it once. */
+export const TiboChanges = pgTable(
+  "tibo_changes",
+  {
+    userId: text("user_id").notNull(),
+    key: text("key").notNull(),
+    result: jsonb("result").$type<unknown>(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.key] }),
+    index("tibo_changes_created_at_idx").on(t.createdAt),
+    check("tibo_changes_key_length", sql`char_length(${t.key}) between 1 and ${sql.raw(String(TIBO_CHANGE_KEY_MAX))}`),
   ],
 );
 

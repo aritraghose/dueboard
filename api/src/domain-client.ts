@@ -76,24 +76,33 @@ export interface AiUsageJson {
 }
 
 export interface DomainBinding {
-  run(actorUserId: string, name: TiboRpc, payload: unknown): Promise<DomainResult>;
+  /** With a key, the change is made once however often it's asked for, and a repeat gets the first answer. */
+  run(actorUserId: string, name: TiboRpc, payload: unknown, key?: string): Promise<DomainResult>;
+  changeMade(actorUserId: string, key: string): Promise<{ made: false } | { made: true; value: unknown }>;
   usageGet(userId: string): Promise<AiUsageJson>;
   usageCheck(userId: string, units: number): Promise<{ allowed: boolean; usage: AiUsageJson }>;
-  usageRecord(userId: string, units: number, reason: AiUsageReason, ref: string | null): Promise<AiUsageJson>;
+  usageRecord(
+    userId: string,
+    units: number,
+    reason: AiUsageReason,
+    ref: string | null,
+    key?: string,
+  ): Promise<AiUsageJson>;
   usageChargeSplit(
     userA: string,
     userB: string,
     unitsEach: number,
     reason: AiUsageReason,
     ref: string | null,
+    key?: string,
   ): Promise<{ ok: true }>;
   relayCheck(fromUserId: string, to: string): Promise<DomainResult>;
-  relaySend(fromUserId: string, toUsername: string, message: string): Promise<DomainResult>;
+  relaySend(fromUserId: string, toUsername: string, message: string, key?: string): Promise<DomainResult>;
   relayGet(actorId: string, relayId: string): Promise<DomainResult>;
   relayDelivered(actorId: string, relayId: string): Promise<DomainResult>;
   relayHold(actorId: string, relayId: string): Promise<DomainResult>;
-  relayAnswer(actorId: string, relayId: string, answer: string): Promise<DomainResult>;
-  relayDecline(actorId: string, relayId: string): Promise<DomainResult>;
+  relayAnswer(actorId: string, relayId: string, answer: string, key?: string): Promise<DomainResult>;
+  relayDecline(actorId: string, relayId: string, key?: string): Promise<DomainResult>;
   relayAck(actorId: string, relayId: string, status: RelayStatus): Promise<DomainResult>;
   relayList(actorId: string): Promise<DomainResult>;
   relayExpireNow(actorId: string, relayId: string): Promise<DomainResult>;
@@ -147,10 +156,16 @@ export const askPort = (domain: DomainBinding): AskPort =>
 export const usageClient = (domain: DomainBinding) => ({
   get: (userId: string) => domain.usageGet(userId),
   check: (userId: string, units: number) => domain.usageCheck(userId, units),
-  record: (userId: string, units: number, reason: AiUsageReason, ref: string | null = null) =>
-    domain.usageRecord(userId, units, reason, ref),
-  chargeSplit: (userA: string, userB: string, unitsEach: number, reason: AiUsageReason, ref: string | null = null) =>
-    domain.usageChargeSplit(userA, userB, unitsEach, reason, ref),
+  record: (userId: string, units: number, reason: AiUsageReason, ref: string | null = null, key?: string) =>
+    domain.usageRecord(userId, units, reason, ref, key),
+  chargeSplit: (
+    userA: string,
+    userB: string,
+    unitsEach: number,
+    reason: AiUsageReason,
+    ref: string | null = null,
+    key?: string,
+  ) => domain.usageChargeSplit(userA, userB, unitsEach, reason, ref, key),
 });
 
 export const tiboClient = (domain: DomainBinding) => ({
@@ -180,13 +195,14 @@ const relayCall = async <A>(call: () => Promise<DomainResult>): Promise<RelayRes
 
 export const relayClient = (domain: DomainBinding, actorId: string) => ({
   check: (to: string) => relayCall<{ username: string; name: string }>(() => domain.relayCheck(actorId, to)),
-  send: (toUsername: string, message: string) =>
-    relayCall<RelayJson>(() => domain.relaySend(actorId, toUsername, message)),
+  send: (toUsername: string, message: string, key?: string) =>
+    relayCall<RelayJson>(() => domain.relaySend(actorId, toUsername, message, key)),
   get: (relayId: string) => relayCall<RelayJson>(() => domain.relayGet(actorId, relayId)),
   delivered: (relayId: string) => relayCall<RelayJson>(() => domain.relayDelivered(actorId, relayId)),
   hold: (relayId: string) => relayCall<null>(() => domain.relayHold(actorId, relayId)),
-  answer: (relayId: string, answer: string) => relayCall<RelayJson>(() => domain.relayAnswer(actorId, relayId, answer)),
-  decline: (relayId: string) => relayCall<RelayJson>(() => domain.relayDecline(actorId, relayId)),
+  answer: (relayId: string, answer: string, key?: string) =>
+    relayCall<RelayJson>(() => domain.relayAnswer(actorId, relayId, answer, key)),
+  decline: (relayId: string, key?: string) => relayCall<RelayJson>(() => domain.relayDecline(actorId, relayId, key)),
   ack: (relayId: string, status: RelayStatus) => relayCall<null>(() => domain.relayAck(actorId, relayId, status)),
   list: () => relayCall<RelayJson[]>(() => domain.relayList(actorId)),
   expireNow: (relayId: string) => relayCall<null>(() => domain.relayExpireNow(actorId, relayId)),

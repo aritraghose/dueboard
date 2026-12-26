@@ -23,6 +23,7 @@ import {
   Relays,
   Tags,
   Tasks,
+  TiboChanges,
   TiboEvents,
   UserSettings,
 } from "../../schema.ts";
@@ -69,6 +70,7 @@ export const USER_OWNED_TABLES = [
   { table: AskDocuments, owner: (id: string) => eq(AskDocuments.userId, id) },
   { table: AskSettingsTable, owner: (id: string) => eq(AskSettingsTable.userId, id) },
   { table: AiUsageTotals, owner: (id: string) => eq(AiUsageTotals.userId, id) },
+  { table: TiboChanges, owner: (id: string) => eq(TiboChanges.userId, id) },
   { table: TiboEvents, owner: (id: string) => eq(TiboEvents.userId, id) },
   { table: UserSettings, owner: (id: string) => eq(UserSettings.userId, id) },
 ] as const;

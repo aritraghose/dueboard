@@ -12,12 +12,14 @@ import { DEV_PORTS } from "./dev-ports.ts";
 import { AuthAccounts } from "./domain/account/account.ts";
 import * as AskService from "./domain/ask/ask.ts";
 import { ASK_ANSWER_MAX_LENGTH, ASK_QUESTION_MAX_LENGTH } from "./domain/ask/ask-constants.ts";
-import { Database } from "./domain/core/database.ts";
+import { Database, type Executor } from "./domain/core/database.ts";
 import { RateLimiter } from "./domain/core/rate-limiter.ts";
 import { AI_UNITS_PER_CHARGE_MAX, type AiUsage, AiUsageReason, Id, RelayStatus } from "./domain/model.ts";
 import * as RelayService from "./domain/relays/relays.ts";
 import * as SessionsService from "./domain/sessions/sessions.ts";
+import { findChange, makeOnce, pruneChanges } from "./domain/tibo/changes.ts";
 import * as TiboService from "./domain/tibo/tibo.ts";
+import { TIBO_CHANGE_KEY_MAX } from "./domain/tibo/tibo-constants.ts";
 import * as UsageService from "./domain/usage/usage.ts";
 import { AiQuota } from "./domain/usage/usage.ts";
 import { type AiUsageJson, type DomainError, type DomainResult, TIBO_RPCS, type TiboRpc } from "./domain-client.ts";
@@ -32,6 +34,7 @@ const TIBO_LAST_ACTIVE_BATCH = 200;
 
 const Units = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: AI_UNITS_PER_CHARGE_MAX }));
 const Ref = Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)));
+const ChangeKey = Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(TIBO_CHANGE_KEY_MAX)));
 const UserIds = Schema.Array(Id).check(Schema.isMaxLength(TIBO_WIPE_BATCH));
 const LastActiveUserIds = Schema.Array(Id).check(Schema.isMaxLength(TIBO_LAST_ACTIVE_BATCH));
 const EventIds = Schema.Array(Id).check(Schema.isMaxLength(TIBO_EVENT_BATCH));
@@ -106,10 +109,31 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
       );
     const actor = (userId: string) => Schema.decodeUnknownEffect(Id)(userId).pipe(Effect.orDie);
 
+    /** Runs `effect` inside `tx`, so what it changes and the key are saved together. */
+    const within = <A, E, R>(tx: Executor, effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.provideService(Database, tx as typeof db));
+    const once = <A, E>(
+      userId: string,
+      key: string | undefined,
+      effect: Effect.Effect<A, E, Database | AiQuota | RateLimiter>,
+    ): Effect.Effect<A, E, Database | AiQuota | RateLimiter> =>
+      Schema.decodeUnknownEffect(ChangeKey)(key ?? null).pipe(
+        Effect.orDie,
+        Effect.flatMap((known) =>
+          known === null
+            ? effect
+            : (makeOnce(userId, known, (tx) => within(tx, effect)) as Effect.Effect<
+                A,
+                E,
+                Database | AiQuota | RateLimiter
+              >),
+        ),
+      );
+
     let nextRequestId = 0;
 
     return {
-      run: (actorUserId: string, name: TiboRpc, payload: unknown) =>
+      run: (actorUserId: string, name: TiboRpc, payload: unknown, key?: string) =>
         Effect.gen(function* () {
           if (!TIBO_RPCS.includes(name) || !ApiRpcs.requests.has(name)) {
             return {
@@ -122,26 +146,32 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             payload,
           ).pipe(Effect.mapError((error) => ({ tag: "InvalidInput", message: error.message })));
           // Built per call: handlers cached at init stalled Tibo's first run() after a cold start for minutes.
-          const handlers = yield* ApiRpcs.toHandlers(apiHandlers).pipe(Effect.provide(services));
-          const handler = yield* ApiRpcs.accessHandler(name).pipe(
-            Effect.provide(handlers),
-          ) as unknown as Effect.Effect<AnyHandler>;
-          const outcome = yield* handler(decoded, {
-            client: new Rpc.ServerClient(0),
-            requestId: RpcMessage.RequestId(++nextRequestId),
-            headers: Headers.empty,
-          }).pipe(
-            Effect.provideService(CurrentUser, { id: actorUserId, username: "" }),
-            Effect.provideService(Viewer, { user: { id: actorUserId, username: "" } }),
-            Effect.map((value) => ({ ok: true as const, value })),
+          // They read the database while they're built, so a keyed change gets them built inside its transaction.
+          const answer = Effect.gen(function* () {
+            const database = yield* Database;
+            const handlers = yield* ApiRpcs.toHandlers(apiHandlers).pipe(
+              Effect.provide(Layer.merge(services, Layer.succeed(Database, database))),
+            );
+            const handler = yield* ApiRpcs.accessHandler(name).pipe(
+              Effect.provide(handlers),
+            ) as unknown as Effect.Effect<AnyHandler>;
+            const value = yield* handler(decoded, {
+              client: new Rpc.ServerClient(0),
+              requestId: RpcMessage.RequestId(++nextRequestId),
+              headers: Headers.empty,
+            }).pipe(
+              Effect.provideService(CurrentUser, { id: actorUserId, username: "" }),
+              Effect.provideService(Viewer, { user: { id: actorUserId, username: "" } }),
+            );
+            return yield* Schema.encodeUnknownEffect(rpc.successSchema as Schema.Codec<unknown, unknown>)(value).pipe(
+              Effect.orDie,
+            );
+          });
+          const outcome = yield* once(actorUserId, key, answer).pipe(
+            Effect.map((value) => ({ ok: true as const, value: value ?? null })),
             Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
           );
-          if (outcome.ok) {
-            const value = yield* Schema.encodeUnknownEffect(rpc.successSchema as Schema.Codec<unknown, unknown>)(
-              outcome.value,
-            ).pipe(Effect.orDie);
-            return { ok: true, value } satisfies DomainResult;
-          }
+          if (outcome.ok) return outcome satisfies DomainResult;
           const error = yield* Schema.encodeUnknownEffect(rpc.errorSchema as Schema.Codec<unknown, unknown>)(
             outcome.error,
           ).pipe(Effect.orDie);
@@ -149,6 +179,13 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
         }).pipe(
           Effect.catch((error) => Effect.succeed({ ok: false, error } satisfies DomainResult)),
           exec,
+        ),
+
+      changeMade: (actorUserId: string, key: string) =>
+        exec(
+          findChange(actorUserId, key).pipe(
+            Effect.map((found) => (found ? { made: true as const, value: found.result } : { made: false as const })),
+          ),
         ),
 
       usageGet: (userId: string) =>
@@ -170,7 +207,7 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             Effect.orDie,
           ),
         ),
-      usageRecord: (userId: string, units: number, reason: AiUsageReason, ref: string | null) =>
+      usageRecord: (userId: string, units: number, reason: AiUsageReason, ref: string | null, key?: string) =>
         exec(
           Effect.all({
             userId: Schema.decodeUnknownEffect(Id)(userId),
@@ -178,12 +215,20 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             reason: Schema.decodeUnknownEffect(AiUsageReason)(reason),
             ref: Schema.decodeUnknownEffect(Ref)(ref),
           }).pipe(
-            Effect.flatMap(({ userId, units, reason, ref }) => UsageService.recordUsage(userId, units, reason, ref)),
-            Effect.map(usageJson),
+            Effect.flatMap(({ userId, units, reason, ref }) =>
+              once(userId, key, UsageService.recordUsage(userId, units, reason, ref).pipe(Effect.map(usageJson))),
+            ),
             Effect.orDie,
           ),
         ),
-      usageChargeSplit: (userA: string, userB: string, unitsEach: number, reason: AiUsageReason, ref: string | null) =>
+      usageChargeSplit: (
+        userA: string,
+        userB: string,
+        unitsEach: number,
+        reason: AiUsageReason,
+        ref: string | null,
+        key?: string,
+      ) =>
         exec(
           Effect.all({
             userA: Schema.decodeUnknownEffect(Id)(userA),
@@ -193,27 +238,36 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             ref: Schema.decodeUnknownEffect(Ref)(ref),
           }).pipe(
             Effect.flatMap(({ userA, userB, unitsEach, reason, ref }) =>
-              UsageService.chargeSplit(userA, userB, unitsEach, reason, ref),
+              once(
+                userA,
+                key,
+                UsageService.chargeSplit(userA, userB, unitsEach, reason, ref).pipe(Effect.as({ ok: true as const })),
+              ),
             ),
-            Effect.as({ ok: true as const }),
             Effect.orDie,
           ),
         ),
 
       relayCheck: (fromUserId: string, to: string) =>
         result(actor(fromUserId).pipe(Effect.flatMap((id) => RelayService.checkRelay(id, to)))),
-      relaySend: (fromUserId: string, toUsername: string, message: string) =>
-        result(actor(fromUserId).pipe(Effect.flatMap((id) => RelayService.sendRelay(id, { toUsername, message })))),
+      relaySend: (fromUserId: string, toUsername: string, message: string, key?: string) =>
+        result(
+          actor(fromUserId).pipe(
+            Effect.flatMap((id) => once(id, key, RelayService.sendRelay(id, { toUsername, message }))),
+          ),
+        ),
       relayGet: (actorId: string, relayId: string) =>
         result(actor(actorId).pipe(Effect.flatMap((id) => RelayService.getRelay(id, relayId)))),
       relayDelivered: (actorId: string, relayId: string) =>
         result(actor(actorId).pipe(Effect.flatMap((id) => RelayService.markRelayDelivered(id, relayId)))),
       relayHold: (actorId: string, relayId: string) =>
         result(actor(actorId).pipe(Effect.flatMap((id) => RelayService.holdRelay(id, relayId)))),
-      relayAnswer: (actorId: string, relayId: string, answer: string) =>
-        result(actor(actorId).pipe(Effect.flatMap((id) => RelayService.answerRelay(id, relayId, answer)))),
-      relayDecline: (actorId: string, relayId: string) =>
-        result(actor(actorId).pipe(Effect.flatMap((id) => RelayService.declineRelay(id, relayId)))),
+      relayAnswer: (actorId: string, relayId: string, answer: string, key?: string) =>
+        result(
+          actor(actorId).pipe(Effect.flatMap((id) => once(id, key, RelayService.answerRelay(id, relayId, answer)))),
+        ),
+      relayDecline: (actorId: string, relayId: string, key?: string) =>
+        result(actor(actorId).pipe(Effect.flatMap((id) => once(id, key, RelayService.declineRelay(id, relayId))))),
       relayAck: (actorId: string, relayId: string, status: string) =>
         result(
           Effect.all({
@@ -333,6 +387,9 @@ export default class DomainWorker extends Cloudflare.Worker<DomainWorker>()(
             const askPruned = yield* AskService.pruneAskQuestions().pipe(
               Effect.tap((deleted) => (deleted > 0 ? Effect.log(`Ask prune deleted ${deleted}`) : Effect.void)),
               Effect.catchCause((cause) => Effect.logError("Ask prune failed", cause).pipe(Effect.as(0))),
+            );
+            yield* pruneChanges().pipe(
+              Effect.catchCause((cause) => Effect.logError("Tibo change prune failed", cause).pipe(Effect.as(0))),
             );
             return { sessionsCompleted, askPruned };
           }),
