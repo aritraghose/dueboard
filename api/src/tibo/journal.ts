@@ -12,9 +12,10 @@ export const RESUME_WITHIN_MS = 10 * 60_000;
 
 /**
  * `running`: the model still has work to do. `written`: everything to say is saved, some of it may not
- * be shown yet. `settled`: shown, with its receipts; only the charge may be missing.
+ * be shown yet. `stopped`: the user stopped it, so nothing more is said or changed. `settled`: shown, with
+ * its receipts; only the charge may be missing.
  */
-export type TurnStage = "running" | "written" | "settled";
+export type TurnStage = "running" | "written" | "stopped" | "settled";
 export type TurnKind = "reply" | "relay" | "confirm";
 
 /** What a tool call was about to change, saved before it does. */
@@ -159,6 +160,11 @@ export class TurnJournal {
     return this.sql.exec<TurnRow>(`SELECT * FROM open_turns ORDER BY rowid`).toArray().map(toTurn);
   }
 
+  view(id: string): TurnView | null {
+    const row = this.sql.exec<{ view: string | null }>(`SELECT view FROM open_turns WHERE id = ?`, id).toArray()[0];
+    return parse<TurnView>(row?.view ?? null);
+  }
+
   /** Counts one more try at a cut-off turn, before trying: a try that crashes has to count too. */
   resume(id: string) {
     this.sql.exec(`UPDATE open_turns SET resumes = resumes + 1 WHERE id = ?`, id);
@@ -172,6 +178,7 @@ export const canResume = (turn: OpenTurn, now: number) =>
 export class TurnLog {
   private readonly started = new Set<string>();
   private readonly running = new Map<string, Promise<unknown>>();
+  private halted = false;
 
   constructor(
     private readonly sql: SqlStorage,
@@ -200,7 +207,18 @@ export class TurnLog {
   }
 
   reach(stage: TurnStage) {
+    if (this.halted && stage === "written") return;
     this.sql.exec(`UPDATE open_turns SET stage = ? WHERE id = ?`, stage, this.id);
+  }
+
+  /** The user stopped the turn. Calls still running can't start a change after this. */
+  stop() {
+    this.halted = true;
+    this.reach("stopped");
+  }
+
+  get stopped(): boolean {
+    return this.halted;
   }
 
   /** Runs one call, so `idle` can wait for it. */
@@ -210,9 +228,12 @@ export class TurnLog {
     return done;
   }
 
-  /** Waits for the calls still running. */
-  async idle() {
-    await Promise.allSettled(this.running.values());
+  /** Waits for the calls still running, or only for the ones already making their change. */
+  async idle(changesOnly = false) {
+    const waitFor = changesOnly
+      ? new Set(this.tools().flatMap((tool) => (tool.intent ? [tool.callId] : [])))
+      : new Set(this.running.keys());
+    await Promise.allSettled([...this.running].flatMap(([callId, call]) => (waitFor.has(callId) ? [call] : [])));
   }
 
   /** Saves the conversation with the model so far, before each request. It covers the calls up to here. */
@@ -229,6 +250,7 @@ export class TurnLog {
   }
 
   start(callId: string, name: string, input: unknown) {
+    this.refuseStopped();
     this.started.add(callId);
     this.called(callId, name, input);
   }
@@ -253,7 +275,12 @@ export class TurnLog {
     );
   }
 
+  private refuseStopped() {
+    if (this.halted) throw new Error("The user stopped this reply");
+  }
+
   intend(callId: string, intent: Intent) {
+    this.refuseStopped();
     this.sql.exec(
       `UPDATE open_turn_tools SET intent = ? WHERE turn_id = ? AND call_id = ?`,
       json(intent),

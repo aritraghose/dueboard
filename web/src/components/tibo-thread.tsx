@@ -61,7 +61,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useTibo, useTiboThread } from "@/hooks/use-tibo";
 import { fileNames } from "@/lib/tibo-files";
-import type { TiboThreadState } from "@/lib/tibo-store";
+import { canStop, type TiboThreadState } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
 
 const SUGGESTIONS = [
@@ -136,6 +136,7 @@ export function TiboThread({
                 <Composer
                   thread={thread}
                   send={store.send}
+                  stop={store.stop}
                   replyTo={replyTo}
                   clearReply={() => setReplyTo(null)}
                   drafts={drafts}
@@ -1002,12 +1003,14 @@ function MessageActions({
 function Composer({
   thread,
   send,
+  stop,
   replyTo,
   clearReply,
   drafts,
 }: {
   thread: TiboThreadState;
   send: (text: string, replyTo?: TiboMessage, attachments?: readonly TiboAttachment[]) => boolean;
+  stop: () => void;
   replyTo: TiboMessage | null;
   clearReply: () => void;
   drafts: DraftFiles;
@@ -1022,6 +1025,8 @@ function Composer({
     maxLength: MAX_CHAT_MESSAGE_LENGTH,
   });
   const canSend = (draft.trim().length > 0 || drafts.ready.length > 0) && !drafts.uploading && thread.connected;
+  // Anything typed can still be sent, so Stop only takes Send's place while the box is empty.
+  const stoppable = draft.trim().length === 0 && drafts.files.length === 0 && canStop(thread);
   const low = thread.usage && thread.usage.remaining < TIBO_LOW_USAGE ? thread.usage.remaining : null;
   const hint = !thread.connected
     ? "Reconnecting…"
@@ -1117,14 +1122,17 @@ function Composer({
             {hint && <AttachButton drafts={drafts} disabled={!thread.connected} className="-ml-1" />}
             {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
             <InputGroupButton
-              type="submit"
+              type={stoppable ? "button" : "submit"}
+              // The second click of a double click on Send isn't meant for Stop.
+              onClick={stoppable ? (event) => event.detail < 2 && stop() : undefined}
               variant="ghost"
               size="icon-sm"
               className="ml-auto rounded-full text-primary hover:bg-primary/10 hover:text-primary aria-disabled:pointer-events-none aria-disabled:text-muted-foreground aria-disabled:opacity-60"
-              aria-label="Send"
-              aria-disabled={!canSend}
+              aria-label={stoppable ? "Stop" : "Send"}
+              title={stoppable ? "Stop" : undefined}
+              aria-disabled={!canSend && !stoppable}
             >
-              <SendIcon className="size-5" />
+              {stoppable ? <SquareIcon className="size-4 fill-current" /> : <SendIcon className="size-5" />}
             </InputGroupButton>
           </InputGroupAddon>
         </InputGroup>

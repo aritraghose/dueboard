@@ -26,6 +26,8 @@ export interface TiboThreadState {
   readonly loadingOlder: boolean;
   readonly typing: boolean;
   readonly awaitingReply: boolean;
+  /** Stop was pressed, and Tibo is still winding down. */
+  readonly stopping: boolean;
   readonly limitReached: boolean;
   readonly errorBubble: EphemeralBubble | null;
   readonly notice: string | null;
@@ -45,6 +47,7 @@ const initial: TiboThreadState = {
   loadingOlder: false,
   typing: false,
   awaitingReply: false,
+  stopping: false,
   limitReached: false,
   errorBubble: null,
   notice: null,
@@ -52,6 +55,12 @@ const initial: TiboThreadState = {
   unread: false,
   activities: {},
 };
+
+/** Whether Tibo is working on a reply that can still be stopped. */
+export const canStop = ({ activities, connected, stopping }: TiboThreadState): boolean =>
+  connected &&
+  !stopping &&
+  Object.values(activities).some((activity) => activity.kind === "reply" && activity.status === "running");
 
 export type TiboStore = ReturnType<typeof createTiboStore>;
 
@@ -87,6 +96,7 @@ export function createTiboStore() {
       case "history":
         set({
           loaded: true,
+          stopping: false,
           messages: frame.messages,
           hasMore: frame.hasMore,
           loadingOlder: false,
@@ -119,7 +129,7 @@ export function createTiboStore() {
         return;
       }
       case "typing":
-        set({ typing: frame.on });
+        set({ typing: frame.on && !state.stopping });
         return;
       case "bubble": {
         const { message } = frame;
@@ -175,7 +185,7 @@ export function createTiboStore() {
         return;
       }
       case "turnDone":
-        set({ typing: false, awaitingReply: false });
+        set({ typing: false, awaitingReply: false, stopping: false });
         return;
       case "usage":
         onCharged?.();
@@ -266,6 +276,12 @@ export function createTiboStore() {
       if (!socket) return;
       socket.send(JSON.stringify({ type: "retry" }));
       set({ awaitingReply: true, notice: null, errorBubble: null });
+    },
+    /** Stops the reply Tibo is working on. */
+    stop() {
+      if (!socket || state.stopping) return;
+      socket.send(JSON.stringify({ type: "stop" }));
+      set({ stopping: true, typing: false, awaitingReply: false });
     },
     clearAwaitingReply() {
       if (state.awaitingReply) set({ awaitingReply: false });

@@ -129,6 +129,7 @@ export function connectDemoTibo(send: Send) {
   const waits = new Set<() => void>();
   const { messages } = demoData();
   let closed = false;
+  let stopReply: (() => void) | null = null;
 
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -155,12 +156,13 @@ export function connectDemoTibo(send: Send) {
     };
   };
 
-  const speak = async (turnId: string, bubbles: readonly Bubble[]) => {
+  const speak = async (turnId: string, bubbles: readonly Bubble[], stopped = () => false) => {
     for (const [index, bubble] of bubbles.entries()) {
       if (index > 0) {
         send({ type: "typing", on: true });
         await wait(900);
       }
+      if (stopped()) return;
       send({ type: "typing", on: false });
       say({ turnId, role: "tibo", ...bubble });
     }
@@ -172,14 +174,25 @@ export function connectDemoTibo(send: Send) {
     await wait(350);
     send({ type: "seen", messageIds: [messageId] });
     const turn = act("reply", "Replying to you");
+    let stopped = false;
+    stopReply = () => {
+      stopped = true;
+      stopReply = null;
+      send({ type: "typing", on: false });
+      turn.done();
+      send({ type: "turnDone", turnId });
+    };
     send({ type: "typing", on: true });
     await wait(650);
     const step = reply.step && act(reply.step.kind, reply.step.label, turn.id);
     await wait(850);
+    if (stopped) return step?.done();
     const bubbles = reply.bubbles();
     if (reply.changed) send({ type: "changed", keys: reply.changed });
     step?.done();
-    await speak(turnId, bubbles);
+    await speak(turnId, bubbles, () => stopped);
+    if (stopped) return;
+    stopReply = null;
     turn.done();
     send({ type: "turnDone", turnId });
 
@@ -216,6 +229,9 @@ export function connectDemoTibo(send: Send) {
         return;
       case "read":
         send({ type: "read" });
+        return;
+      case "stop":
+        stopReply?.();
         return;
       case "confirm":
       case "retry":

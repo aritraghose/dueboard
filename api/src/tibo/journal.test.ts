@@ -157,6 +157,59 @@ describe("journaled tools", () => {
   });
 });
 
+describe("a stopped turn", () => {
+  const start = (tools: Record<string, (id: string) => Promise<unknown>>) => {
+    const log = setup().open("t1", "reply");
+    const set = Object.fromEntries(
+      Object.entries(tools).map(([name, run]) => [
+        name,
+        { execute: (_input: unknown, { toolCallId }: { toolCallId: string }) => run(toolCallId) },
+      ]),
+    ) as unknown as ToolSet;
+    const wrapped = journaled(set, log, new TurnLedger(), () => []);
+    const call = (name: string) =>
+      Promise.resolve(wrapped[name]!.execute!({} as never, { toolCallId: name } as never)).catch(
+        (error: Error) => error.message,
+      );
+    return { log, call };
+  };
+
+  test("waits for a change under way, but not for a slow read", async () => {
+    const { log, call: run } = start({
+      change: async (id) => {
+        log.intend(id, { kind: "domain", call });
+        await Bun.sleep(5);
+        return "made";
+      },
+      read: () => new Promise(() => {}),
+    });
+    void run("read");
+    void run("change");
+    log.stop();
+    await log.idle(true);
+    expect(log.tools().map((tool) => [tool.name, tool.finished])).toEqual([
+      ["read", false],
+      ["change", true],
+    ]);
+  });
+
+  test("lets no change start afterwards, and stays stopped", async () => {
+    const { log, call: run } = start({
+      change: async (id) => {
+        await Bun.sleep(1);
+        log.intend(id, { kind: "domain", call });
+        return "made";
+      },
+    });
+    const under = run("change");
+    log.stop();
+    expect(await under).toBe("The user stopped this reply");
+    expect(await run("change")).toBe("The user stopped this reply");
+    log.reach("written");
+    expect(log.stage).toBe("stopped");
+  });
+});
+
 test("a restored ledger doesn't record the same call twice, and keeps counting toward the bulk limit", () => {
   const ledger = new TurnLedger();
   ledger.record({ text: "a" }, ["tasks"], "c1");

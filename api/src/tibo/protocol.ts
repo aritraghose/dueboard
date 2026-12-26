@@ -110,7 +110,9 @@ export type TiboClientFrame =
   | { readonly type: "confirm"; readonly actionId: string; readonly approve: boolean }
   | { readonly type: "read" }
   /** Answer the messages still marked unanswered. */
-  | { readonly type: "retry" };
+  | { readonly type: "retry" }
+  /** Stop the reply Tibo is working on. What he already did stays done. */
+  | { readonly type: "stop" };
 
 export type TiboServerFrame =
   | {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TiboClientFrame, TiboMessage, TiboServerFrame } from "@dueboard/api/tibo";
-import { createTiboStore } from "./tibo-store.ts";
+import { canStop, createTiboStore } from "./tibo-store.ts";
 
 function connect(store = createTiboStore()) {
   const sent: TiboClientFrame[] = [];
@@ -20,6 +20,35 @@ const saved = (clientId: string, body = "hi"): TiboMessage => ({
   body,
   createdAt: 1,
   clientId,
+});
+
+describe("stopping Tibo", () => {
+  const replying: TiboServerFrame = {
+    type: "activity",
+    activity: { id: "a", kind: "reply", label: "Replying to you", status: "running", startedAt: 1 },
+  };
+
+  test("only a reply under way can be stopped, and only once", () => {
+    const { store, sent, receive } = connect();
+    expect(canStop(store.getState())).toBe(false);
+    receive(replying);
+    expect(canStop(store.getState())).toBe(true);
+    store.stop();
+    store.stop();
+    expect(sent).toEqual([{ type: "stop" }]);
+    expect(canStop(store.getState())).toBe(false);
+  });
+
+  test("typing stays off until the stopped reply is done", () => {
+    const { store, receive } = connect();
+    receive(replying);
+    store.stop();
+    receive({ type: "typing", on: true });
+    expect(store.getState().typing).toBe(false);
+    receive({ type: "turnDone", turnId: "t" });
+    receive({ type: "typing", on: true });
+    expect(store.getState().typing).toBe(true);
+  });
 });
 
 describe("sending to Tibo", () => {

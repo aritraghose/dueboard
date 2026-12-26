@@ -187,6 +187,7 @@ const QUIET_BUBBLES = {
   done: "Done!",
   held: "Just need your go-ahead on this one.",
   cutShort: "My brain cut out halfway, but this part went through. Check it before you ask me again.",
+  stopped: "Stopped. This part had already gone through, though.",
   brokeOff: "My brain cut out partway through that one. Ask me again and I'll pick it back up.",
   capped: "That's as much as I can do in one go. Want me to keep going?",
 } as const;
@@ -230,6 +231,7 @@ type DevCrashPoint =
   | "bubble"
   | "drop-tool"
   | "drop-text"
+  | `stop-${"before-change" | "after-change" | "bubble"}`
   | `${string}:always`;
 
 interface CheckInTrigger {
@@ -250,6 +252,8 @@ export class TiboAgent extends Agent<AgentEnv> {
   private activityStore: ActivityLog | undefined;
   private journalStore: TurnJournal | undefined;
   private frameCounts = new Map<string, { windowStart: number; count: number }>();
+  /** The reply to the user that's being worked on, which they can stop. */
+  private replying: { readonly log: TurnLog; readonly stop: AbortController } | null = null;
   private running = false;
   private owed = false;
 
@@ -447,6 +451,11 @@ export class TiboAgent extends Agent<AgentEnv> {
 
     if (frame.type === "retry") {
       if (this.hasUnanswered()) this.requestTurn();
+      return;
+    }
+
+    if (frame.type === "stop") {
+      this.stopReply();
       return;
     }
 
@@ -826,7 +835,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       const at = url.searchParams.get("at") as DevCrashPoint | null;
       return Response.json(await peer.devCrash(at));
     }
-    return Response.json({ error: "do is say, confirm or crash" }, { status: 400 });
+    if (what === "stop") return Response.json(await peer.devStop());
+    return Response.json({ error: "do is say, confirm, crash or stop" }, { status: 400 });
   }
 
   async devThread() {
@@ -860,7 +870,13 @@ export class TiboAgent extends Agent<AgentEnv> {
     return { ok: true };
   }
 
-  /** Development only: restarts this agent or drops the model, once, when a turn gets to `point`. */
+  devStop() {
+    if (!this.dev) throw new Error("Development only");
+    this.stopReply();
+    return { ok: true };
+  }
+
+  /** Development only: restarts this agent, drops the model or stops the reply, once, when a turn gets to `point`. */
   devCrash(point: DevCrashPoint | null) {
     if (!this.dev) throw new Error("Development only");
     if (point) this.proactive.set("dev_crash", point);
@@ -870,6 +886,11 @@ export class TiboAgent extends Agent<AgentEnv> {
 
   private async devCrashAt(point: DevCrashPoint) {
     const at = this.proactive.get("dev_crash");
+    if (at === `stop-${point}`) {
+      this.proactive.clear("dev_crash");
+      this.stopReply();
+      return;
+    }
     if (at !== point && at !== `${point}:always`) return;
     if (at === point) this.proactive.clear("dev_crash");
     console.log("Tibo crashes on purpose at", point);
@@ -1337,6 +1358,12 @@ export class TiboAgent extends Agent<AgentEnv> {
     void this.exclusive(() => this.turn()).catch((error: unknown) => console.error("Tibo's turn failed", error));
   }
 
+  private stopReply() {
+    if (!this.replying || this.replying.stop.signal.aborted || this.replying.log.stage === "settled") return;
+    this.replying.log.stop();
+    this.replying.stop.abort(new Error("The user stopped this reply"));
+  }
+
   /** Runs a job alone, then answers whatever the user sent meanwhile, even when the job itself failed. */
   private exclusive<T>(job: () => Promise<T>): Promise<T> {
     this.running = true;
@@ -1412,6 +1439,8 @@ export class TiboAgent extends Agent<AgentEnv> {
     // What the thread looked like to a turn that had already got somewhere. Otherwise it starts over.
     const view = cutOff && log.begun ? cutOff.view : null;
     const ledger = new TurnLedger(log.ledger());
+    const stop = new AbortController();
+    this.replying = { log, stop };
     const userId = this.name;
     const act = this.activity.start({ kind: "reply", label: view ? "Picking up where I left off" : "Replying to you" });
     const reading = act.step("reading", "Reading your message");
@@ -1557,7 +1586,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         },
         reminders: this.reminderTools(profile.timeZone, today, log),
         relays: this.relayTools(relaySource(recent), log),
-        images: { make: (input) => this.makeImage(ledger, input) },
+        images: { make: (input) => this.makeImage(ledger, input, log) },
         log,
       });
       if (this.dev) void this.logContextSizes(context, tools);
@@ -1570,12 +1599,18 @@ export class TiboAgent extends Agent<AgentEnv> {
         journaled(tools, log, ledger, () => refs.save()),
         ledger,
         act,
-        { log, refs },
+        { log, refs, stop: stop.signal },
       );
 
       if (answered) await this.chargeReply(turnId);
-      act.end("done", turnDetail(ledger));
+      if (stop.signal.aborted) act.end("skipped", ["You stopped this", turnDetail(ledger)].filter(Boolean).join(". "));
+      else act.end("done", turnDetail(ledger));
     } catch (error) {
+      if (stop.signal.aborted) {
+        this.endStopped(turnId, log, ledger);
+        act.end("skipped", "You stopped this");
+        return;
+      }
       console.error("Tibo turn failed", error);
       if (cutOff && view) {
         act.end("failed", "Couldn't finish the reply");
@@ -1587,9 +1622,34 @@ export class TiboAgent extends Agent<AgentEnv> {
       this.send({ type: "error", message: "Tibo couldn't reply.", bubble: ERROR_BUBBLES.model });
       act.end("failed", "Couldn't reply");
     } finally {
+      this.replying = null;
       log.close();
       this.send({ type: "turnDone", turnId });
     }
+  }
+
+  /**
+   * Ends a stopped reply. Bubbles not shown yet are dropped and nothing waits for a go-ahead, but what was
+   * already changed or drawn shows. Answers whether the user got anything.
+   */
+  private endStopped(turnId: string, log: TurnLog, ledger: TurnLedger): boolean {
+    ledger.held.length = 0;
+    const made = ledger.receipts.filter((receipt) => !receipt.failed);
+    ledger.receipts.splice(0, ledger.receipts.length, ...made);
+    const saved = log.bubbles();
+    const unseen = saved.filter((bubble) => typeof bubble.said !== "string" && !this.thread.get(bubble.id));
+    for (const bubble of unseen) this.showBubble(turnId, bubble);
+    let last = saved.findLast((bubble) => this.thread.get(bubble.id) !== null)?.id ?? null;
+    if (!last && made.length > 0) last = this.showBubble(turnId, log.say(0, QUIET_BUBBLES.stopped)).id;
+    if (last) this.settleTurnActions(last, ledger);
+    this.thread.add({
+      role: "system_event",
+      turnId,
+      body: "The user stopped your reply here. What you already did stays done. Leave the rest alone unless they ask for it again.",
+    });
+    this.markAnswered(this.journal.view(turnId)?.readSeq ?? this.thread.lastUserSeq());
+    log.reach("settled");
+    return last !== null;
   }
 
   private showBubble(turnId: string, { id, said }: SavedBubble, model?: AiModel): TiboMessage {
@@ -1654,6 +1714,10 @@ export class TiboAgent extends Agent<AgentEnv> {
     const ledger = new TurnLedger(log.ledger());
     await this.settleCalls(log, ledger, false, confirmed);
     const stage = log.stage;
+    if (stage === "stopped") {
+      if (this.endStopped(turn.id, log, ledger)) await this.chargeReply(turn.id);
+      return;
+    }
     if (stage === "running") {
       const said = log.bubbles().length > 0;
       // Nothing came of it, so the message goes back to waiting, with its "Try again".
@@ -1774,6 +1838,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     saving?: {
       readonly log: TurnLog;
       readonly refs: MemoryRefs;
+      readonly stop?: AbortSignal;
       /** Said when a turn that isn't an answer breaks off, in place of asking the user to try again. */
       readonly fallback?: string;
     },
@@ -1847,7 +1912,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       try {
         const result = streamText({
           model: languageModel(this.env, model, this.name),
-          abortSignal: halt.signal,
+          abortSignal: saving?.stop ? AbortSignal.any([halt.signal, saving.stop]) : halt.signal,
           system: context.system,
           messages: [...context.messages, ...carried],
           tools,
@@ -1869,6 +1934,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         let thought = "";
         showPictures();
         for await (const part of result.fullStream) {
+          if (saving?.stop?.aborted) throw saving.stop.reason;
           if (this.dev && log) this.devDropAt(part.type, emitted);
           if (part.type === "error") throw part.error;
           if (part.type === "abort") throw new Error(part.reason ?? "The model stopped responding");
@@ -1940,6 +2006,11 @@ export class TiboAgent extends Agent<AgentEnv> {
           await stream();
           break;
         } catch (error) {
+          if (saving?.stop?.aborted) {
+            // A change under way can't be taken back, so its receipt is waited for.
+            await log?.idle(true);
+            throw error;
+          }
           spent += retryCost(error, stalledOn);
           // Without a log there's no knowing what the model already said, so only an unsaid reply starts over.
           if (spent > STREAM_RETRIES || (!log && emitted > 0)) throw error;
@@ -1947,11 +2018,11 @@ export class TiboAgent extends Agent<AgentEnv> {
           leave();
           if (saving) {
             await saving.log.idle();
-            await this.settleCalls(saving.log, ledger, true, new Map());
+            await this.settleCalls(saving.log, ledger, !saving.log.stopped, new Map());
           }
           for (const tool of toolSteps.values()) tool.step.end();
           toolSteps.clear();
-          await sleep(streamRetryDelay(spent));
+          await sleep(streamRetryDelay(spent), saving?.stop);
         }
       }
       log?.reach("written");
@@ -1968,12 +2039,14 @@ export class TiboAgent extends Agent<AgentEnv> {
         ledger,
         log,
         reacted: () => reacted,
+        stop: saving?.stop,
         fallback: saving?.fallback,
+        produced: produce,
       });
     } finally {
       await produce;
       leave();
-      for (const tool of toolSteps.values()) tool.step.end("failed");
+      for (const tool of toolSteps.values()) tool.step.end(saving?.stop?.aborted ? "skipped" : "failed");
     }
   }
 
@@ -1987,10 +2060,12 @@ export class TiboAgent extends Agent<AgentEnv> {
       readonly ledger: TurnLedger;
       readonly log: TurnLog | undefined;
       readonly reacted?: () => boolean;
+      readonly stop?: AbortSignal | undefined;
       readonly fallback?: string | undefined;
+      readonly produced?: Promise<void>;
     },
   ): Promise<boolean> {
-    const { turnId, model, answering, ledger, log } = turn;
+    const { turnId, model, answering, ledger, log, stop } = turn;
     const saved = log?.bubbles() ?? [];
     const shown = saved.filter((bubble) => this.thread.get(bubble.id) !== null);
     const queue = saved.filter((bubble) => !shown.includes(bubble));
@@ -2009,6 +2084,10 @@ export class TiboAgent extends Agent<AgentEnv> {
       for (;;) {
         const waiting = queue.shift();
         const next = waiting ? { done: false as const, value: waiting } : await bubbles.take();
+        if (stop?.aborted && log) {
+          await turn.produced;
+          return this.endStopped(turnId, log, ledger) || (turn.reacted?.() ?? false);
+        }
         if (next.done) {
           const answered = delivered > 0 || (turn.reacted?.() ?? false);
           const made = ledger.receipts.some((receipt) => !receipt.failed);
@@ -2039,7 +2118,8 @@ export class TiboAgent extends Agent<AgentEnv> {
         // Also came through the channel, when the model wrote it after the saved ones were read.
         if (!waiting && queued.has(id)) continue;
         const wait = typeof said === "string" ? typingDelayMs(said) - (Date.now() - typingSince) : 0;
-        if (wait > 0) await sleep(wait);
+        if (wait > 0) await sleep(wait, stop);
+        if (stop?.aborted) continue;
         const message = this.showBubble(turnId, next.value, model);
         delivered += 1;
         if (answering) this.markAnswered(answering.seq);
@@ -2056,6 +2136,7 @@ export class TiboAgent extends Agent<AgentEnv> {
   private async makeImage(
     ledger: TurnLedger,
     input: { prompt: string; from: readonly string[]; shape: ImageShape },
+    log: TurnLog,
   ): Promise<unknown> {
     const userId = this.name;
     const now = Date.now();
@@ -2085,6 +2166,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       console.error("Muse image failed", result.reason, result.detail);
       return { error: IMAGE_REFUSAL_TEXT[result.reason] };
     }
+    // Stopped while it was drawn: it isn't kept, shown or charged.
+    if (log.stopped) return { error: NOT_MADE };
     const attachment = await this.files.createMade(
       imageFileName(input.prompt, result.mediaType),
       result.bytes,
@@ -2816,6 +2899,7 @@ function parseFrame(raw: WSMessage): TiboClientFrame | null {
   }
   if (frame.type === "read") return { type: "read" };
   if (frame.type === "retry") return { type: "retry" };
+  if (frame.type === "stop") return { type: "stop" };
   if (frame.type === "loadOlder" && typeof frame.beforeId === "string" && frame.beforeId.length <= 64) {
     return { type: "loadOlder", beforeId: frame.beforeId };
   }
@@ -2841,7 +2925,18 @@ function gateWith(input: GateInput, bypass: ReadonlySet<SkipReason | "all">): Sk
   return null;
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Ends early, without failing, when `signal` aborts. */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
 
 function maxTimestamp(a: number | null, b: number | null): number | null {
   if (a === null) return b;
