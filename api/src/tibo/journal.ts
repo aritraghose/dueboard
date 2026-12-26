@@ -174,11 +174,16 @@ export class TurnJournal {
 export const canResume = (turn: OpenTurn, now: number) =>
   turn.resumes < MAX_RESUMES && now - turn.startedAt < RESUME_WITHIN_MS;
 
+/** Thrown in place of a change the user may no longer want, before anything of it happens. */
+export class Held extends Error {}
+
 /** One open turn's saved steps. */
 export class TurnLog {
   private readonly started = new Set<string>();
   private readonly running = new Map<string, Promise<unknown>>();
   private halted = false;
+  /** Says why a change can't be made yet, if it can't. */
+  hold: (() => string | null) | undefined;
 
   constructor(
     private readonly sql: SqlStorage,
@@ -281,6 +286,8 @@ export class TurnLog {
 
   intend(callId: string, intent: Intent) {
     this.refuseStopped();
+    const held = this.hold?.();
+    if (held) throw new Held(held);
     this.sql.exec(
       `UPDATE open_turn_tools SET intent = ? WHERE turn_id = ? AND call_id = ?`,
       json(intent),
@@ -347,7 +354,10 @@ export class TurnLog {
 
   /** Whether the model did anything the turn would lose by starting over. */
   get begun(): boolean {
-    return this.steps > 0 || this.tools().length > 0 || this.bubbles().length > 0;
+    const row = this.row;
+    // The first step can already have taken in a message sent after the turn started.
+    const saved = parse<ModelMessage[]>(row?.messages ?? null) ?? [];
+    return (row?.steps ?? 0) > 0 || saved.length > 0 || this.tools().length > 0 || this.bubbles().length > 0;
   }
 
   /** The conversation to carry on from: whole steps as they were, then what the cut-off step got done. */
@@ -389,6 +399,11 @@ export function journaled(tools: ToolSet, log: TurnLog, ledger: TurnLedger, refs
                 log.finished(toolCallId, output, ledger, refs());
                 return output;
               } catch (error) {
+                if (error instanceof Held) {
+                  const output = { error: error.message };
+                  log.finished(toolCallId, output, ledger, refs());
+                  return output;
+                }
                 log.finished(toolCallId, { error: "That failed." }, ledger, refs());
                 throw error;
               }

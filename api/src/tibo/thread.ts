@@ -199,12 +199,14 @@ export class Thread {
     );
   }
 
-  markSeen(): string[] {
+  /** Up to `seq`, or everything sent so far. */
+  markSeen(seq = Number.MAX_SAFE_INTEGER): string[] {
     return this.sql
       .exec<{ id: string }>(
         `UPDATE messages SET meta = json_set(coalesce(meta, '{}'), '$.seen', json('true'))
-         WHERE role = 'user' AND json_extract(coalesce(meta, '{}'), '$.seen') IS NULL
+         WHERE role = 'user' AND seq <= ? AND json_extract(coalesce(meta, '{}'), '$.seen') IS NULL
          RETURNING id`,
+        seq,
       )
       .toArray()
       .map((row) => row.id);

@@ -157,6 +157,37 @@ describe("journaled tools", () => {
   });
 });
 
+test("a change is held while the user's newer message waits, and nothing of it is saved", async () => {
+  const log = setup().open("t1", "reply");
+  let waiting = true;
+  log.hold = () => (waiting ? "Read it first" : null);
+  const tools = {
+    change: {
+      execute: async (_input: unknown, { toolCallId }: { toolCallId: string }) => {
+        log.intend(toolCallId, { kind: "domain", call });
+        return "made";
+      },
+    },
+  } as unknown as ToolSet;
+  const { change } = journaled(tools, log, new TurnLedger(), () => []);
+  const make = (toolCallId: string) => change!.execute!({} as never, { toolCallId } as never);
+  expect(await make("a")).toEqual({ error: "Read it first" });
+  waiting = false;
+  expect(await make("b")).toBe("made");
+  expect(log.tools().map((tool) => [tool.callId, tool.finished, Boolean(tool.intent)])).toEqual([
+    ["a", true, false],
+    ["b", true, true],
+  ]);
+});
+
+test("a turn that took in a message on its first step isn't started over", () => {
+  const log = setup().open("t1", "reply");
+  log.checkpoint([], 0, new TurnLedger(), []);
+  expect(log.begun).toBe(false);
+  log.checkpoint([{ role: "user", content: "Actually, Friday" }], 0, new TurnLedger(), []);
+  expect(log.begun).toBe(true);
+});
+
 describe("a stopped turn", () => {
   const start = (tools: Record<string, (id: string) => Promise<unknown>>) => {
     const log = setup().open("t1", "reply");

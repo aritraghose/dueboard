@@ -173,6 +173,7 @@ import {
 } from "./relays.ts";
 import { MAX_PENDING_REMINDERS, REMINDER_LATE_MS, ReminderStore, reminderInstant, reminderWhen } from "./reminders.ts";
 import { todaySnapshot } from "./snapshot.ts";
+import { HELD_FOR_MESSAGE, Steers } from "./steering.ts";
 import { retryCost, STREAM_RETRIES, streamRetryDelay } from "./stream-rules.ts";
 import { type MessageMeta, Thread } from "./thread.ts";
 import { type RelayTools, tiboTools } from "./tools.ts";
@@ -253,7 +254,12 @@ export class TiboAgent extends Agent<AgentEnv> {
   private journalStore: TurnJournal | undefined;
   private frameCounts = new Map<string, { windowStart: number; count: number }>();
   /** The reply to the user that's being worked on, which they can stop. */
-  private replying: { readonly log: TurnLog; readonly stop: AbortController } | null = null;
+  private replying: {
+    readonly log: TurnLog;
+    readonly stop: AbortController;
+    /** Set once the reply has read the thread. Until then a new message is simply read with the rest. */
+    steers?: Steers;
+  } | null = null;
   private running = false;
   private owed = false;
 
@@ -496,7 +502,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     });
     this.send({ type: "bubble", message });
     this.proactive.set("last_seen_at", Date.now());
-    this.requestTurn();
+    this.answer(message);
   }
 
   /** Tells the sender a message wasn't saved, so it doesn't stay on "Sending…". */
@@ -866,7 +872,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       meta: { clientId: crypto.randomUUID() },
     });
     this.send({ type: "bubble", message });
-    this.requestTurn();
+    this.answer(message);
     return { ok: true };
   }
 
@@ -1358,6 +1364,12 @@ export class TiboAgent extends Agent<AgentEnv> {
     void this.exclusive(() => this.turn()).catch((error: unknown) => console.error("Tibo's turn failed", error));
   }
 
+  /** Gets a new message answered: by the reply under way if it can still take it in, or by the next one. */
+  private answer(message: TiboMessage) {
+    void this.replying?.steers?.add({ ...message, seq: this.thread.lastUserSeq() });
+    this.requestTurn();
+  }
+
   private stopReply() {
     if (!this.replying || this.replying.stop.signal.aborted || this.replying.log.stage === "settled") return;
     this.replying.log.stop();
@@ -1440,7 +1452,8 @@ export class TiboAgent extends Agent<AgentEnv> {
     const view = cutOff && log.begun ? cutOff.view : null;
     const ledger = new TurnLedger(log.ledger());
     const stop = new AbortController();
-    this.replying = { log, stop };
+    const replying: NonNullable<typeof this.replying> = { log, stop };
+    this.replying = replying;
     const userId = this.name;
     const act = this.activity.start({ kind: "reply", label: view ? "Picking up where I left off" : "Replying to you" });
     const reading = act.step("reading", "Reading your message");
@@ -1489,15 +1502,38 @@ export class TiboAgent extends Agent<AgentEnv> {
         model: profile.model,
       };
       if (!view) log.read({ readSeq, cutSeq, answeredSeq, model });
+      const window = this.recentWindow();
       const recent = waitingLast(
-        this.recentWindow().filter((message) => message.seq <= cutSeq),
+        window.filter((message) => message.seq <= cutSeq),
         answeredSeq,
+      );
+      const steers = new Steers(async (message) => (await this.checkMessages([message])).flagged.length === 0);
+      replying.steers = steers;
+      // Taken in so far. After a restart, the saved conversation already has them.
+      const steered: TiboMessage[] = window.filter(
+        ({ role, seq }) => role === "user" && seq > cutSeq && seq <= readSeq,
       );
       const lastTiboIndex = recent.findLastIndex((message) => message.role === "tibo");
       const latestUserMessage = recent
         .slice(lastTiboIndex + 1)
         .findLast((message) => message.role === "user" && !message.flagged);
       const turnUserText = unansweredText(recent);
+      const answering = { reactTo: (steered.at(-1) ?? latestUserMessage)?.id ?? null, seq: readSeq };
+      const takeIn = (delivered: readonly ModelMessage[]) => {
+        const taken = steers.take(delivered);
+        const last = taken.at(-1);
+        if (!last) return;
+        if (this.dev) console.log("Tibo took in a new message at step", log.stepsTaken + 1);
+        steered.push(...taken);
+        answering.reactTo = last.id;
+        answering.seq = last.seq;
+        log.read({ readSeq: last.seq, cutSeq, answeredSeq, model });
+        const seen = this.thread.markSeen(last.seq);
+        if (seen.length > 0) this.send({ type: "seen", messageIds: seen });
+        act.step("reading", taken.length === 1 ? "Reading your new message" : "Reading your new messages").end();
+      };
+      // On its last step the model couldn't come back to the change.
+      log.hold = () => (steers.pending && log.stepsTaken + 1 < MAX_TOOL_STEPS ? HELD_FOR_MESSAGE : null);
       const recall: RecallContext = {
         env: this.env,
         userId,
@@ -1563,8 +1599,11 @@ export class TiboAgent extends Agent<AgentEnv> {
           remember: async (input) => {
             const res = await remember(recall, refs, {
               ...input,
-              sourceMessageId: latestUserMessage?.id ?? null,
-              turn: { userText: turnUserText, readUntrusted: ledger.readUntrusted },
+              sourceMessageId: answering.reactTo,
+              turn: {
+                userText: [turnUserText, ...steered.map((message) => message.body)].join("\n"),
+                readUntrusted: ledger.readUntrusted,
+              },
             });
             if (res.memory?.expiresAt !== null && res.memory !== null) {
               void this.syncMemorySchedule().catch((error: unknown) =>
@@ -1585,7 +1624,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           },
         },
         reminders: this.reminderTools(profile.timeZone, today, log),
-        relays: this.relayTools(relaySource(recent), log),
+        relays: this.relayTools(() => relaySource([...recent, ...steered]), log),
         images: { make: (input) => this.makeImage(ledger, input, log) },
         log,
       });
@@ -1595,11 +1634,11 @@ export class TiboAgent extends Agent<AgentEnv> {
         turnId,
         model,
         context,
-        { reactTo: latestUserMessage?.id ?? null, seq: readSeq },
+        answering,
         journaled(tools, log, ledger, () => refs.save()),
         ledger,
         act,
-        { log, refs, stop: stop.signal },
+        { log, refs, stop: stop.signal, steers, takeIn },
       );
 
       if (answered) await this.chargeReply(turnId);
@@ -1839,6 +1878,8 @@ export class TiboAgent extends Agent<AgentEnv> {
       readonly log: TurnLog;
       readonly refs: MemoryRefs;
       readonly stop?: AbortSignal;
+      readonly steers?: Steers;
+      readonly takeIn?: (delivered: readonly ModelMessage[]) => void;
       /** Said when a turn that isn't an answer breaks off, in place of asking the user to try again. */
       readonly fallback?: string;
     },
@@ -1916,10 +1957,16 @@ export class TiboAgent extends Agent<AgentEnv> {
           system: context.system,
           messages: [...context.messages, ...carried],
           tools,
-          stopWhen: isStepCount(Math.max(1, MAX_TOOL_STEPS - stepsBefore)),
-          prepareStep: async ({ responseMessages, stepNumber }) => {
+          stopWhen: [
+            isStepCount(Math.max(1, MAX_TOOL_STEPS - stepsBefore)),
+            // Once the model has answered, a message it hasn't read gets a reply of its own.
+            ({ steps }) => steps.at(-1)?.toolCalls.length === 0,
+          ],
+          ...(saving?.steers ? { experimental_steering: saving.steers.attach() } : {}),
+          prepareStep: async ({ messages, stepNumber, experimental_steeringMessages }) => {
+            saving?.takeIn?.(experimental_steeringMessages ?? []);
             saving?.log.checkpoint(
-              [...carried, ...responseMessages],
+              messages.slice(context.messages.length),
               stepsBefore + stepNumber,
               ledger,
               saving.refs.save(),
@@ -2198,7 +2245,12 @@ export class TiboAgent extends Agent<AgentEnv> {
     recent: readonly TiboMessage[],
   ): Promise<{ flagged: string[]; unchecked: ReadonlySet<string> }> {
     const lastTibo = recent.findLastIndex((message) => message.role === "tibo");
-    const pending = recent.slice(lastTibo + 1).filter((message) => message.role === "user" && !message.flagged);
+    return this.checkMessages(
+      recent.slice(lastTibo + 1).filter((message) => message.role === "user" && !message.flagged),
+    );
+  }
+
+  private checkMessages(pending: readonly TiboMessage[]) {
     return checkIncomingMessages({
       pending,
       run: this.safetyRunner(),
@@ -2370,7 +2422,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (message) this.send({ type: "updated", message });
   }
 
-  private relayTools(source: string, log: TurnLog): RelayTools {
+  private relayTools(source: () => string, log: TurnLog): RelayTools {
     const relays = relayClient(this.env.DOMAIN, this.name);
     const failure = (error: { tag: string; message: string; details?: Record<string, unknown> }) => ({
       error: error.message,
@@ -2420,7 +2472,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       send: async (callId, to, message) => {
         const target = await relays.check(to);
         if (!target.ok) return failure(target.error);
-        const refusal = await refused(source, message, target.value);
+        const refusal = await refused(source(), message, target.value);
         if (refusal) return refusal;
         log.intend(callId, { kind: "relay_send", to: target.value.username, message });
         const sent = await relays.send(target.value.username, message, log.key(callId));
