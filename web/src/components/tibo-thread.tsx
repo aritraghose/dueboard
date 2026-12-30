@@ -59,7 +59,7 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
-import { useTibo, useTiboThread } from "@/hooks/use-tibo";
+import { useTibo, useTiboFace, useTiboThread } from "@/hooks/use-tibo";
 import { fileNames } from "@/lib/tibo-files";
 import { canStop, type TiboThreadState } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
@@ -161,7 +161,9 @@ function ThreadHeader({
   onTiboClick?: () => void;
   tiboExpanded?: boolean;
 }) {
-  const activity = thread.typing ? "typing…" : thread.loaded && !thread.connected ? "reconnecting…" : null;
+  const face = useTiboFace();
+  const offline = thread.loaded && !thread.connected;
+  const activity = thread.typing ? "typing…" : offline ? "reconnecting…" : null;
   return (
     <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3">
       <div className="flex flex-col items-center">
@@ -174,11 +176,11 @@ function ThreadHeader({
             title={tiboExpanded ? "Hide what Tibo is doing" : "Show what Tibo is doing"}
             className="pointer-events-auto rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg transition-transform outline-none hover:scale-105 focus-visible:ring-3 focus-visible:ring-ring/50 motion-reduce:transition-none"
           >
-            <TiboMark thinking={thread.typing} className="size-11" />
+            <TiboMark face={offline ? "sleeping" : face} className="size-11" />
           </button>
         ) : (
           <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-            <TiboMark thinking={thread.typing} className="size-11" />
+            <TiboMark face={offline ? "sleeping" : face} className="size-11" />
           </div>
         )}
         <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">
@@ -447,7 +449,7 @@ function ThreadMessages({
 
 function TypingBubble() {
   return (
-    <div role="status" aria-label="Tibo is typing" className="flex pl-9">
+    <div role="status" aria-label="Tibo is typing" className="flex pl-11">
       <div className="flex h-8 items-center gap-1 rounded-full border border-bubble-tibo-border bg-bubble-tibo px-3">
         {[0, 1, 2].map((dot) => (
           <span
@@ -518,8 +520,8 @@ function GroupView({
   return (
     <Message align={tibo ? "start" : "end"} className="items-end">
       {tibo && (
-        <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-          <TiboMark className="size-7" />
+        <MessageAvatar className="mb-0.5 overflow-visible rounded-none bg-transparent">
+          <TiboMark live={false} className="size-9" />
         </MessageAvatar>
       )}
       <MessageContent className={cn("gap-0.5", tibo ? "pr-8" : "pl-10")}>

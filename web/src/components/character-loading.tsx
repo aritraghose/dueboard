@@ -26,7 +26,7 @@ export function CharacterLoading({
       role="status"
       className={cn("flex h-full flex-1 animate-skeleton flex-col items-center justify-center p-6", className)}
     >
-      <Mark className="size-12 animate-loading-hop" />
+      <Mark face="searching" className="size-12 animate-loading-hop" />
       <svg viewBox="0 0 28 7" aria-hidden="true" shapeRendering="crispEdges" className="mt-3 h-3.5 w-14">
         {[0, 10, 20].map((x, box) => (
           <g key={x} transform={`translate(${x} 0)`}>

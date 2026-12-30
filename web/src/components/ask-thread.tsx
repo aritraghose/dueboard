@@ -20,6 +20,8 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { type AskError, useAskThread } from "@/hooks/use-ask";
+import { useCharacterFace } from "@/hooks/use-character-face";
+import type { CharacterFace } from "@/lib/character-faces";
 import { loadTurnstile, type TurnstileApi } from "@/lib/turnstile";
 import { cn } from "@/lib/utils";
 
@@ -72,13 +74,19 @@ export function AskThread({
   };
 
   const exchanges = state.status === "ready" ? state.exchanges : [];
+  const failed = error !== null && error !== "invalid";
+  const face = useCharacterFace(
+    pending !== null ? "thinking" : failed ? "oops" : draft.trim() ? "listening" : "idle",
+    pending !== null,
+    !failed,
+  );
   return (
     <section
       aria-label={`Ask ${person.name}`}
       className={cn("relative flex flex-col overflow-hidden text-card-foreground", className)}
     >
       <MessageScrollerProvider autoScroll>
-        <AskHeader person={person} typing={pending !== null} headerEnd={headerEnd} />
+        <AskHeader person={person} typing={pending !== null} face={face} headerEnd={headerEnd} />
         <div className="min-h-0 flex-1">
           {state.status === "loading" ? (
             <CharacterLoading character="tometo" label="Finding your questions…" className="pt-24" />
@@ -157,12 +165,22 @@ function SignInNudge({ children, gains }: { children: React.ReactNode; gains: st
   );
 }
 
-function AskHeader({ person, typing, headerEnd }: { person: Person; typing: boolean; headerEnd?: React.ReactNode }) {
+function AskHeader({
+  person,
+  typing,
+  face,
+  headerEnd,
+}: {
+  person: Person;
+  typing: boolean;
+  face: CharacterFace;
+  headerEnd?: React.ReactNode;
+}) {
   return (
     <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-3">
       <div className="flex flex-col items-center">
         <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-lg">
-          <TometoMark thinking={typing} className="size-11" />
+          <TometoMark face={face} className="size-11" />
         </div>
         <div className="-mt-2 flex flex-col items-center rounded-2xl border border-bubble-tibo-border bg-bubble-tibo px-3.5 py-0.5 text-bubble-tibo-foreground shadow-md">
           <h2 className="text-[0.9375rem] leading-snug font-semibold">Tometo</h2>
@@ -284,8 +302,8 @@ function Question({ text, sending = false }: { text: string; sending?: boolean }
 function Answer({ text }: { text: string }) {
   return (
     <Message align="start" className="items-end">
-      <MessageAvatar className="mb-0.5 min-w-7 bg-transparent">
-        <TometoMark className="size-7" />
+      <MessageAvatar className="mb-0.5 overflow-visible rounded-none bg-transparent">
+        <TometoMark live={false} className="size-9" />
       </MessageAvatar>
       <MessageContent className="pr-8">
         <Bubble align="start" variant="outline" className="max-w-[min(85%,32rem)]">
@@ -300,7 +318,7 @@ function Answer({ text }: { text: string }) {
 
 function TypingBubble() {
   return (
-    <div role="status" aria-label="Tometo is typing" className="flex pl-9">
+    <div role="status" aria-label="Tometo is typing" className="flex pl-11">
       <div className="flex h-8 items-center gap-1 rounded-full border border-bubble-tibo-border bg-bubble-tibo px-3">
         {[0, 1, 2].map((dot) => (
           <span

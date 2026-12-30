@@ -21,7 +21,7 @@ export function TiboAside({
     >
       <div className="relative flex items-center gap-3">
         <span className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1 shadow-sm">
-          <TiboMark className="size-11" />
+          <TiboMark face={typing ? "thinking" : "idle"} className="size-11" />
         </span>
         <span className="flex flex-col leading-tight">
           <span className="text-lg font-semibold">Tibo</span>

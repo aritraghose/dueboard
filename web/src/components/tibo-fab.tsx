@@ -2,7 +2,7 @@ import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { TiboMark } from "@/components/tibo-mark";
 import { UnreadDot } from "@/components/tibo-panel";
 import { useTopBarSlots } from "@/components/top-bar";
-import { useTibo, useTiboReplying, useTiboUnread } from "@/hooks/use-tibo";
+import { useTibo, useTiboFace, useTiboUnread } from "@/hooks/use-tibo";
 import { cn } from "@/lib/utils";
 
 const POSITION_KEY = "dueboard-tibo-fab";
@@ -25,7 +25,7 @@ export function TiboFab({ className }: { className?: string }) {
   const unread = useTiboUnread();
   const slots = useTopBarSlots();
   const [position, setPosition] = useState<Position | null>(null);
-  const replying = useTiboReplying();
+  const face = useTiboFace();
   const button = useRef<HTMLButtonElement>(null);
   const drag = useRef<{ x: number; y: number; from: Position; moved: boolean } | null>(null);
   const justDragged = useRef(false);
@@ -96,16 +96,12 @@ export function TiboFab({ className }: { className?: string }) {
       }}
       style={position ? { right: position.right, bottom: position.bottom } : undefined}
       className={cn(
-        "fixed z-40 grid size-12 touch-none place-items-center rounded-full shadow-lg outline-none select-none focus-visible:ring-4 focus-visible:ring-ring/60",
+        "fixed z-40 grid size-12 touch-none place-items-center rounded-full border border-bubble-tibo-border bg-bubble-tibo shadow-lg outline-none select-none focus-visible:ring-4 focus-visible:ring-ring/60",
         !position && "right-4 bottom-[calc(6.5rem+env(safe-area-inset-bottom))]",
         className,
       )}
     >
-      <TiboMark
-        thinking={replying}
-        thoughtSide={position && position.right > window.innerWidth / 2 ? "right" : "left"}
-        className="size-12"
-      />
+      <TiboMark face={face} className="size-10" />
       {unread && <UnreadDot className="absolute top-0.5 right-0.5" />}
     </button>
   );

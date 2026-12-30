@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSuppressTiboUnread } from "@/hooks/use-notifications";
-import { TiboContext, useTibo, useTiboReplying, useTiboUnread } from "@/hooks/use-tibo";
+import { TiboContext, useTibo, useTiboFace, useTiboUnread } from "@/hooks/use-tibo";
 import { isDemo } from "@/lib/demo";
 import { createTiboStore, type TiboStore } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
@@ -78,7 +78,7 @@ function UnreadDot({ className }: { className?: string }) {
 export function TiboButton() {
   const { open, setOpen } = useTibo();
   const unread = useTiboUnread();
-  const replying = useTiboReplying();
+  const face = useTiboFace();
   return (
     <Button
       className="relative h-8 gap-1.5 rounded-full bg-tibo pr-3 pl-1.5 text-tibo-foreground shadow-sm hover:bg-tibo/85 max-sm:pr-1.5"
@@ -89,7 +89,7 @@ export function TiboButton() {
         setOpen(true);
       }}
     >
-      <TiboMark thinking={replying} className="size-6" />
+      <TiboMark face={face} className="size-6" />
       <span className="max-sm:sr-only">Tibo</span>
       {unread && <UnreadDot className="absolute -top-0.5 -right-0.5" />}
     </Button>

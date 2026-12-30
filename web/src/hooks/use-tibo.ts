@@ -1,6 +1,9 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
+import { useCharacterFace } from "@/hooks/use-character-face";
 import { useTiboUnreadNotification } from "@/hooks/use-notifications";
-import type { TiboStore, TiboThreadState } from "@/lib/tibo-store";
+import type { CharacterFace } from "@/lib/character-faces";
+import { tiboFace } from "@/lib/tibo-face";
+import { canStop, type TiboStore, type TiboThreadState } from "@/lib/tibo-store";
 
 export type TiboState = {
   open: boolean;
@@ -32,12 +35,23 @@ export function useTiboUnread(): boolean {
   return !open && (localUnread || serverUnread);
 }
 
-/** Whether Tibo is working on a reply right now. */
-export function useTiboReplying(): boolean {
+/** What Tibo's screen shows right now, following the step he is on. */
+export function useTiboFace(): CharacterFace {
   const { store } = useTibo();
-  return useSyncExternalStore(
+  const face = useSyncExternalStore<CharacterFace>(
     store.subscribe,
-    () => store.getState().typing,
+    () => tiboFace(store.getState()),
+    () => "idle",
+  );
+  const replying = useSyncExternalStore(
+    store.subscribe,
+    () => store.getState().typing || canStop(store.getState()),
     () => false,
   );
+  const endedWell = useSyncExternalStore(
+    store.subscribe,
+    () => store.getState().connected && !store.getState().stopping && !store.getState().errorBubble,
+    () => false,
+  );
+  return useCharacterFace(face, replying, endedWell);
 }

@@ -35,7 +35,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useTiboThread } from "@/hooks/use-tibo";
+import { useTiboFace, useTiboThread } from "@/hooks/use-tibo";
 import { useActivityLog, useCurrentActivity, useLastActivity, useSentFiles } from "@/hooks/use-tibo-activity";
 import { cn } from "@/lib/utils";
 
@@ -98,7 +98,8 @@ export function TiboSide({ className, trailing }: { className?: string; trailing
 }
 
 function TiboProfile({ trailing }: { trailing?: React.ReactNode }) {
-  const { connected, typing } = useTiboThread();
+  const { connected } = useTiboThread();
+  const face = useTiboFace();
   const { current } = useCurrentActivity();
   const state = !connected ? "offline" : current ? "working" : "active";
   return (
@@ -106,11 +107,7 @@ function TiboProfile({ trailing }: { trailing?: React.ReactNode }) {
       {trailing && <div className="absolute top-3 right-3">{trailing}</div>}
       <div className="relative">
         <div className="rounded-full border border-bubble-tibo-border bg-bubble-tibo p-1.5 shadow-md">
-          <TiboMark
-            thinking={connected && (typing || current !== null)}
-            idle={state !== "offline"}
-            className="size-14"
-          />
+          <TiboMark face={state === "offline" ? "sleeping" : face} className="size-14" />
         </div>
         <span className="absolute right-0.5 bottom-0.5 grid size-4.5 place-items-center rounded-full bg-bubble-tibo">
           {state === "working" && (

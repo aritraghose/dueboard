@@ -51,6 +51,10 @@
   );
 }
 
+/* A thin light rim, so a character's black hair and clothes stand out from dark surfaces. */
+@utility character-edge {
+  filter: drop-shadow(0 0 0.75px rgb(255 255 255 / 85%)) drop-shadow(0 0 0.5px rgb(255 255 255 / 55%));
+}
 @utility tibo-ellipsis {
   &::after {
     content: "...";
@@ -167,40 +171,11 @@
   --tibo-foreground: oklch(0.24 0.05 200);
   --tibo-soft: oklch(0.93 0.035 182);
   /* Tibo's avatar looks the same in both themes. */
-  --tibo-disc: #4a5fae;
-  --tibo-outline: #27355e;
-  --tibo-skin: #f7c49a;
-  --tibo-eye: #1d2038;
-  --tibo-mouth: #8f3b34;
-  --tibo-blush: #f59a86;
-  --tibo-suit: #e3e9f5;
-  --tibo-suit-shade: #93a1bd;
-  --tibo-suit-trim: #ff8a34;
-  --tibo-light-red: #f0503f;
-  --tibo-light-green: #5fe08a;
-  --tibo-glass: #8fd0ff;
-  --tibo-hair: #7a4526;
-  --tibo-hair-shade: #5a2f18;
-  --tibo-glint: #ffffff;
-  --tibo-thought: #ffffff;
+  --tibo-face: #1b2f78;
+  --tibo-cheek: #f2703c;
   /* So does Tometo's. */
-  --tometo-disc: #f7cf6b;
-  --tometo-outline: #4a1226;
-  --tometo-skin: #d99a68;
-  --tometo-mouth: #7a1f2b;
-  --tometo-blush: #ec7f63;
-  --tometo-hair: #e8402f;
-  --tometo-hair-shade: #b3261f;
-  --tometo-hair-light: #ff7a5c;
-  --tometo-leaf: #58bf4a;
-  --tometo-leaf-shade: #35903a;
-  --tometo-eye: #2a1020;
-  --tometo-shirt: #fff6e6;
-  --tometo-overalls: #34406e;
-  --tometo-phone-grip: #2c3150;
-  --tometo-phone: #c3cce2;
-  --tometo-phone-shade: #8792b8;
-  --tometo-button: #ffcb3d;
+  --tometo-face: #7d2018;
+  --tometo-cheek: #e8402c;
 
   --chrome: oklch(0.96 0.03 170 / 70%);
 
@@ -265,45 +240,6 @@
   --text-headline--letter-spacing: -0.04em;
   --text-lede: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
   --text-lede--line-height: 1.5;
-  /* The characters' idle, in whole sprite pixels: a two-frame bob, a blink, and Tibo's suit lights. */
-  --animate-tibo-bob: tibo-bob 1.4s step-end infinite;
-  @keyframes tibo-bob {
-    50% {
-      transform: translateY(1px);
-    }
-  }
-  --animate-tibo-blink: tibo-blink 4.2s step-end infinite;
-  @keyframes tibo-blink {
-    0%,
-    54%,
-    60%,
-    96% {
-      opacity: 1;
-    }
-    50%,
-    56%,
-    92% {
-      opacity: 0;
-    }
-  }
-  --animate-tibo-light: tibo-light 2.1s step-end infinite;
-  @keyframes tibo-light {
-    50% {
-      opacity: 0.35;
-    }
-  }
-  /* Their thought bubble while they reply: it floats by one pixel, and its dots light up in turn. */
-  --animate-tibo-thought: tibo-bob 1.4s step-end -0.7s infinite;
-  --animate-tibo-thought-dot: tibo-thought-dot 1.2s step-end infinite;
-  @keyframes tibo-thought-dot {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.2;
-    }
-  }
   --animate-tibo-typing: tibo-typing 1.2s ease-in-out infinite;
   @keyframes tibo-typing {
     0%,

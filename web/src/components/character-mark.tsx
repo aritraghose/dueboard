@@ -1,89 +1,77 @@
-import { type CSSProperties, useId } from "react";
+import { useEffect, useRef } from "react";
+import { type CharacterFace, drawFace } from "@/lib/character-faces";
 import { cn } from "@/lib/utils";
-
-/** A 16x16 pixel character: one path per color. `idle` is the part's own animation. */
-export type Sprite = readonly { color: string; d: string; idle?: string }[];
 
 export interface CharacterMarkProps {
   className?: string;
-  /** Keeps the character bobbing and blinking. */
-  idle?: boolean;
-  /** Puts a thought bubble beside their head while they work on a reply. */
-  thinking?: boolean;
-  thoughtSide?: "left" | "right";
+  /** What their screen shows. */
+  face?: CharacterFace;
+  /** Whether the screen moves. Off for avatars that repeat down a list. */
+  live?: boolean;
 }
 
-/* The thought bubble, on the same pixel grid, just outside the disc. */
-const THOUGHT = {
-  cloud: "M20 -5h7v1h-7zM19 -4h9v1h-9zM19 -3h9v1h-9zM19 -2h9v1h-9zM20 -1h7v1h-7z",
-  cloudOutline:
-    "M20 -6h3v1h-3zM24 -6h3v1h-3zM19 -5h1v1h-1zM23 -5h1v1h-1zM27 -5h1v1h-1zM18 -4h1v1h-1zM28 -4h1v1h-1zM18 -3h1v1h-1zM28 -3h1v1h-1zM18 -2h1v1h-1zM28 -2h1v1h-1zM19 -1h1v1h-1zM23 -1h1v1h-1zM27 -1h1v1h-1zM20 0h3v1h-3zM24 0h3v1h-3z",
-  puffOutline: "M17 -1h1v3h-1zM16 0h3v1h-3zM15 2h1v1h-1z",
-  puff: "M17 0h1v1h-1z",
-};
+/* One clock moves every live screen on the page. */
+const FRAME_MS = 90;
+const screens = new Set<(seconds: number) => void>();
+let clock: ReturnType<typeof setInterval> | undefined;
 
-function Thought() {
-  const outline = { fill: "var(--character-outline)" };
-  const paper = { fill: "var(--tibo-thought)" };
+function onFrame(paint: (seconds: number) => void) {
+  screens.add(paint);
+  clock ??= setInterval(() => {
+    if (document.hidden) return;
+    const now = performance.now() / 1000;
+    for (const screen of screens) screen(now);
+  }, FRAME_MS);
+  return () => {
+    screens.delete(paint);
+    if (screens.size > 0) return;
+    clearInterval(clock);
+    clock = undefined;
+  };
+}
+
+function Screen({
+  face,
+  live,
+  color,
+  cheek,
+}: Required<Pick<CharacterMarkProps, "face" | "live">> & { color: string; cheek: string }) {
+  const main = useRef<SVGPathElement>(null);
+  const soft = useRef<SVGPathElement>(null);
+  const still = drawFace(face);
+
+  useEffect(() => {
+    if (!live || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const since = performance.now() / 1000;
+    return onFrame((now) => {
+      const next = drawFace(face, now - since);
+      if (main.current?.getAttribute("d") !== next.main) main.current?.setAttribute("d", next.main);
+      if (soft.current?.getAttribute("d") !== next.soft) soft.current?.setAttribute("d", next.soft);
+    });
+  }, [face, live]);
+
   return (
-    <g shapeRendering="crispEdges">
-      <path d={THOUGHT.puffOutline} style={outline} />
-      <path d={THOUGHT.puff} style={paper} />
-      <g className="animate-tibo-thought">
-        <path d={THOUGHT.cloud} style={paper} />
-        <path d={THOUGHT.cloudOutline} style={outline} />
-        {[21, 23, 25].map((x, dot) => (
-          <rect
-            key={x}
-            x={x}
-            y={-3}
-            width={1}
-            height={1}
-            style={{ ...outline, animationDelay: `${dot * 200}ms` }}
-            className="animate-tibo-thought-dot"
-          />
-        ))}
-      </g>
-    </g>
+    // The avatar's window onto the drawing grid, as in design/characters/characters.ts.
+    <svg viewBox="-23 3 46 46" aria-hidden="true" className="absolute inset-0 size-full">
+      <path ref={main} d={still.main} style={{ fill: color }} />
+      <path ref={soft} d={still.soft} style={{ fill: cheek }} />
+    </svg>
   );
 }
 
-/** A character's avatar: their sprite on a colored disc. */
+/** A character's avatar: their picture, with a live face on the screen that is their head. */
 export function CharacterMark({
-  sprite,
-  disc,
-  outline,
+  picture,
+  color,
+  cheek,
   className,
-  idle = true,
-  thinking = false,
-  thoughtSide = "right",
-}: CharacterMarkProps & { sprite: Sprite; disc: string; outline: string }) {
-  const clip = useId();
+  face = "idle",
+  live = true,
+}: CharacterMarkProps & { picture: string; color: string; cheek: string }) {
   return (
-    <svg
-      viewBox="0 0 18 18"
-      aria-hidden="true"
-      className={cn("size-5 shrink-0 overflow-visible", className)}
-      style={{ "--character-outline": outline } as CSSProperties}
-    >
-      <clipPath id={clip}>
-        <circle cx="9" cy="9" r="9" />
-      </clipPath>
-      <circle cx="9" cy="9" r="9" style={{ fill: disc }} />
-      <g clipPath={`url(#${clip})`} shapeRendering="crispEdges">
-        <g className={cn(idle && "animate-tibo-bob")}>
-          <g transform="translate(1 1)">
-            {sprite.map((part, index) => (
-              <path key={index} d={part.d} style={{ fill: part.color }} className={idle ? part.idle : undefined} />
-            ))}
-          </g>
-        </g>
-      </g>
-      {thinking && (
-        <g transform={thoughtSide === "left" ? "translate(18 0) scale(-1 1)" : undefined}>
-          <Thought />
-        </g>
-      )}
-    </svg>
+    <span aria-hidden="true" className={cn("relative block size-5 shrink-0 select-none", className)}>
+      <img src={picture} alt="" draggable={false} className="absolute inset-0 size-full dark:character-edge" />
+      <Screen key={`${face}-${live}`} face={face} live={live} color={color} cheek={cheek} />
+    </span>
   );
 }
