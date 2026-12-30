@@ -14,6 +14,9 @@ export { type AiModel, BACKGROUND_MODEL, type ModelPurpose } from "./domain/core
 // Whether PDFs go to the model as files; otherwise they go as their extracted text.
 export const readsPdfs = (model: AiModel) => modelInfo(model).pdfs;
 
+// Whether voice notes go to the model as sound; otherwise only their transcript goes.
+export const hearsAudio = (model: AiModel) => modelInfo(model).audio;
+
 export function modelOptions(
   model: AiModel,
   purpose: ModelPurpose,

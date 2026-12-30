@@ -5,6 +5,7 @@ import { asSchema, type FilePart, generateText, jsonSchema, Output, type Schema,
 import { z } from "zod";
 import { BACKGROUND_MODEL, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import {
+  classify,
   classifyNoteFallback,
   DECISION_IMAGE_MAX_BYTES,
   DECISION_IMAGE_MIME_TYPES,
@@ -20,11 +21,13 @@ import {
 import {
   attachedFileBlock,
   attachmentLine,
+  capText,
   FILE_TEXT_MAX_LENGTH,
   type FileLine,
   objectKey,
   TURN_FILE_MAX_BYTES,
   unreadableNote,
+  withTranscript,
 } from "./attachment-rules.ts";
 import { type FileNote, PDF_AS_FILE, type StoredAttachment } from "./attachments.ts";
 import { dayIn, timeIn } from "./dates.ts";
@@ -74,6 +77,7 @@ import {
   transcriptLine,
 } from "./memory-rules.ts";
 import { TIBO_MEMORY_KINDS, type TiboMemoryKind, type TiboMessage } from "./protocol.ts";
+import { transcribeVoice } from "./voice.ts";
 
 export interface MemoryPipelineEnv extends MemoryEnv {
   readonly TIBO_FILES: R2Bucket;
@@ -112,6 +116,8 @@ export interface PipelineModels {
   readonly embed: (texts: readonly DocumentInput[]) => Promise<number[][]>;
   readonly decide: DecisionRunner;
   readonly readFileBytes: (attachmentId: string) => Promise<Uint8Array | null>;
+  /** What a voice note says, or "" when nobody speaks. */
+  readonly transcribe: (sound: Uint8Array) => Promise<string>;
   readonly logGate: (entry: ExtractGateLog) => void;
 }
 
@@ -321,6 +327,7 @@ export function createDefaultPipelineModels(env: MemoryPipelineEnv, userId: stri
       const obj = await env.TIBO_FILES.get(objectKey(userId, attachmentId));
       return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
     },
+    transcribe: (sound) => transcribeVoice(env, userId, sound),
     logGate: (entry) => console.log(JSON.stringify(entry)),
   };
 }
@@ -437,15 +444,23 @@ export async function runMemoryPipeline(
 
       // ─── 2a. Pending file notes (R2 read directly in Queue Worker) ─────────────────────────
       let filesNoted = 0;
+      const transcripts: { messageId: string; fileId: string; transcript: string }[] = [];
       for (const stored of plan.pendingFiles) {
         if (callsLeft <= 0) {
           if (plan.budget.modelCalls - modelCallsSpent > 0) more = true;
           else outOfBudget = true;
           break;
         }
-        const noted = await noteOneFile(stored, plan.firstName, job.userId, models, takeModelCall);
+        const noted =
+          stored.attachment.kind === "voice"
+            ? await writeOutVoice(stored, job.userId, models, takeModelCall)
+            : await noteOneFile(stored, plan.firstName, job.userId, models, takeModelCall);
         if (noted === "stopped") break;
         fileNotesDelta.push(noted);
+        if (noted.transcript) {
+          filesNoted += 1;
+          transcripts.push({ messageId: stored.messageId, fileId: noted.id, transcript: noted.transcript });
+        }
         if (!noted.skip && noted.result !== null) {
           filesNoted += 1;
           notesMap.set(stored.attachment.id, {
@@ -798,7 +813,10 @@ export async function runMemoryPipeline(
       if (plan.unsummarizedMessages.length > 0) {
         const groups: ReadMessage[][] = [];
         let cut = false;
-        for (const message of plan.unsummarizedMessages) {
+        for (const read of plan.unsummarizedMessages) {
+          const message = transcripts
+            .filter(({ messageId }) => messageId === read.id)
+            .reduce((so, { fileId, transcript }) => withTranscript(so, fileId, transcript), read);
           const group = groups.at(-1);
           const sameDay = group !== undefined && dayOf(group[0]!.createdAt) === dayOf(message.createdAt);
           if (sameDay && group.length >= 150) {
@@ -1293,6 +1311,30 @@ export async function runMemoryPipeline(
         console.error("Releasing memory lease after failure failed", job.userId, error);
       });
     }
+  }
+}
+
+type FileNoted = NonNullable<MemoryCommitDelta["fileNotes"]>[number];
+
+/** Writes out a voice note that couldn't be when it was sent. Its words are checked like any the user sends. */
+async function writeOutVoice(
+  { attachment, messageId }: StoredAttachment & { readonly messageId: string },
+  userId: string,
+  models: PipelineModels,
+  takeModelCall: () => boolean,
+): Promise<FileNoted | "stopped"> {
+  const { id } = attachment;
+  if (!takeModelCall()) return "stopped";
+  try {
+    const sound = await models.readFileBytes(id);
+    if (!sound) return { id, result: null, skip: true };
+    const { text } = capText(await models.transcribe(sound));
+    if (!text) return { id, result: null, skip: true };
+    const { action } = await classify(models.decide, text, "own", { context: { userId, messageId } });
+    return action === "block" ? { id, result: null, skip: true } : { id, result: null, transcript: text };
+  } catch (error) {
+    console.error("Transcribing a voice note failed", userId, error);
+    return { id, result: null };
   }
 }
 

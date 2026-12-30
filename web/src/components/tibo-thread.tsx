@@ -1,6 +1,7 @@
 import { MAX_CHAT_MESSAGE_LENGTH } from "@dueboard/api/limits";
 import {
   heldItem,
+  previewText,
   TIBO_LOW_USAGE,
   TIBO_QUICK_REACTIONS,
   type TiboAttachment,
@@ -8,6 +9,7 @@ import {
   type TiboHeldItem,
   type TiboMessage,
   type TiboQuote,
+  typedBody,
 } from "@dueboard/api/tibo";
 import { Link } from "@tanstack/react-router";
 import {
@@ -59,8 +61,9 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
+import { MicButton, RecordingBar } from "@/components/voice-note";
 import { useTibo, useTiboFace, useTiboThread } from "@/hooks/use-tibo";
-import { fileNames } from "@/lib/tibo-files";
+import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
 import { canStop, type TiboThreadState } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
 
@@ -269,7 +272,7 @@ function groupEntries(thread: TiboThreadState): Group[] {
           kind: "message",
           key: message.clientId ?? message.id,
           side: message.role === "user" ? "user" : "tibo",
-          body: message.body,
+          body: typedBody(message),
           at: message.createdAt,
           message,
           seen: message.seen === true,
@@ -703,7 +706,9 @@ function EntryView({
                   ) : (
                     <MentionText>{entry.body}</MentionText>
                   ))}
-                {tail && hasFiles && !entry.body && !photosOnly && <div className="h-4" aria-hidden="true" />}
+                {tail && hasFiles && !entry.body && !photosOnly && !attachments.at(-1)?.transcript && (
+                  <div className="h-4" aria-hidden="true" />
+                )}
                 {tail && (
                   <Ticks
                     sending={sending}
@@ -963,7 +968,7 @@ function QuoteView({ quote, mine }: { quote: TiboQuote; mine: boolean }) {
       )}
     >
       <span className="block font-medium">{quote.role === "tibo" ? "Tibo" : "You"}</span>
-      <span className="line-clamp-2 opacity-80">{quote.body}</span>
+      <span className="line-clamp-2 opacity-80">{quote.shown ?? quote.body}</span>
     </button>
   );
 }
@@ -1026,9 +1031,12 @@ function Composer({
     input: textarea,
     maxLength: MAX_CHAT_MESSAGE_LENGTH,
   });
-  const canSend = (draft.trim().length > 0 || drafts.ready.length > 0) && !drafts.uploading && thread.connected;
+  const recorder = useVoiceRecorder({ onVoice: drafts.addVoice, onNotice: drafts.setNotice });
+  const recording = recorder.phase !== "idle";
+  const canSend =
+    !recording && (draft.trim().length > 0 || drafts.ready.length > 0) && !drafts.uploading && thread.connected;
   // Anything typed can still be sent, so Stop only takes Send's place while the box is empty.
-  const stoppable = draft.trim().length === 0 && drafts.files.length === 0 && canStop(thread);
+  const stoppable = !recording && draft.trim().length === 0 && drafts.files.length === 0 && canStop(thread);
   const low = thread.usage && thread.usage.remaining < TIBO_LOW_USAGE ? thread.usage.remaining : null;
   const hint = !thread.connected
     ? "Reconnecting…"
@@ -1041,7 +1049,7 @@ function Composer({
   }, [replyTo]);
 
   // The marks behind the text have to wrap exactly as it does.
-  const textClass = cn("px-2.5 py-3 text-sm", !hint && "pr-12 pl-12");
+  const textClass = cn("px-2.5 py-3 text-sm", !hint && "pr-20 pl-12");
 
   const onSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1062,15 +1070,21 @@ function Composer({
       <form ref={formRef} onSubmit={onSubmit} className="relative">
         {mention.menu}
         {mention.card}
-        <InputGroup className="rounded-2xl! border-composer-border! bg-composer!">
+        <InputGroup
+          className={cn(
+            "rounded-2xl!",
+            // The recording bar takes the whole box's place.
+            recording ? "border-transparent! bg-transparent!" : "border-composer-border! bg-composer!",
+          )}
+        >
           {replyTo && (
-            <InputGroupAddon align="block-start" className="pb-0 font-normal">
+            <InputGroupAddon align="block-start" className={cn("pb-0 font-normal", recording && "invisible")}>
               <div className="flex w-full min-w-0 items-center gap-2 rounded-xl border-l-[3px] border-primary bg-muted py-1.5 pr-1 pl-2.5">
                 <div className="min-w-0 flex-1 text-xs leading-snug">
                   <p className="font-semibold text-primary">
                     Replying to {replyTo.role === "tibo" ? "Tibo" : "yourself"}
                   </p>
-                  <p className="truncate text-foreground/85">{replyTo.body || fileNames(replyTo.attachments)}</p>
+                  <p className="truncate text-foreground/85">{previewText(replyTo)}</p>
                 </div>
                 <InputGroupButton size="icon-xs" aria-label="Cancel reply" onClick={clearReply}>
                   <XIcon />
@@ -1079,11 +1093,14 @@ function Composer({
             </InputGroupAddon>
           )}
           {drafts.files.length + (drafts.notice ? 1 : 0) > 0 && (
-            <InputGroupAddon align="block-start" className={cn("font-normal", replyTo && "pt-1.5")}>
+            <InputGroupAddon
+              align="block-start"
+              className={cn("font-normal", replyTo && "pt-1.5", recording && "invisible")}
+            >
               <DraftTray drafts={drafts} />
             </InputGroupAddon>
           )}
-          <div className="relative flex w-full">
+          <div className={cn("relative flex w-full", recording && "invisible")}>
             {mention.marks(textClass)}
             <InputGroupTextarea
               ref={textarea}
@@ -1113,23 +1130,35 @@ function Composer({
             />
           </div>
           {!hint && (
-            <InputGroupAddon align="block-end" className="absolute bottom-0 left-0 w-auto p-2">
+            <InputGroupAddon
+              align="block-end"
+              className={cn("absolute bottom-0 left-0 w-auto p-2", recording && "invisible")}
+            >
               <AttachButton drafts={drafts} disabled={!thread.connected} />
             </InputGroupAddon>
           )}
+          {recording && <RecordingBar recorder={recorder} />}
           <InputGroupAddon
             align="block-end"
-            className={cn("pt-0 pb-1.5", !hint && "absolute right-0 bottom-0 w-auto p-2")}
+            className={cn("pt-0 pb-1.5", "z-20 gap-1", !hint && "absolute right-0 bottom-0 w-auto p-2")}
           >
-            {hint && <AttachButton drafts={drafts} disabled={!thread.connected} className="-ml-1" />}
-            {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+            {hint && !recording && <AttachButton drafts={drafts} disabled={!thread.connected} className="-ml-1" />}
+            {hint && !recording && <span className="text-xs text-muted-foreground">{hint}</span>}
+            <MicButton
+              recorder={recorder}
+              disabled={!recording && (!thread.connected || drafts.full)}
+              className="ml-auto"
+            />
             <InputGroupButton
               type={stoppable ? "button" : "submit"}
               // The second click of a double click on Send isn't meant for Stop.
               onClick={stoppable ? (event) => event.detail < 2 && stop() : undefined}
               variant="ghost"
               size="icon-sm"
-              className="ml-auto rounded-full text-primary hover:bg-primary/10 hover:text-primary aria-disabled:pointer-events-none aria-disabled:text-muted-foreground aria-disabled:opacity-60"
+              className={cn(
+                "rounded-full text-primary hover:bg-primary/10 hover:text-primary aria-disabled:pointer-events-none aria-disabled:text-muted-foreground aria-disabled:opacity-60",
+                recording && "invisible",
+              )}
               aria-label={stoppable ? "Stop" : "Send"}
               title={stoppable ? "Stop" : undefined}
               aria-disabled={!canSend && !stoppable}

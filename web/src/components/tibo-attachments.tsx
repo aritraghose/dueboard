@@ -1,4 +1,10 @@
-import { TIBO_FILE_MAX_BYTES, TIBO_MAX_ATTACHMENTS, type TiboAttachment, tiboFileUrl } from "@dueboard/api/tibo";
+import {
+  TIBO_FILE_MAX_BYTES,
+  TIBO_MAX_ATTACHMENTS,
+  type TiboAttachment,
+  tiboFileUrl,
+  voiceSeconds,
+} from "@dueboard/api/tibo";
 import {
   AlertCircleIcon,
   DownloadIcon,
@@ -7,13 +13,16 @@ import {
   FileTextIcon,
   ImageIcon,
   type LucideIcon,
+  MicIcon,
   PlusIcon,
+  RotateCwIcon,
   XIcon,
 } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { VoiceNote, VoicePlayer } from "@/components/voice-note";
 import { FILE_KIND_TAG, fileKindLabel, formatBytes, uploadErrorText, uploadTiboFile } from "@/lib/tibo-files";
 import { cn } from "@/lib/utils";
 
@@ -22,11 +31,15 @@ export type DraftFile = {
   readonly name: string;
   readonly size: number;
   readonly preview: string | null;
+  /** A voice note, kept so it can be played and uploaded again. */
+  readonly voice?: { readonly file: File; readonly wav: Uint8Array };
 } & (
   | { readonly status: "uploading" }
   | { readonly status: "ready"; readonly attachment: TiboAttachment }
   | { readonly status: "failed"; readonly error: string }
 );
+
+type DraftBase = Pick<DraftFile, "key" | "name" | "size" | "preview" | "voice">;
 
 const isImageType = (type: string) => /^image\/(png|jpeg|gif|webp)$/.test(type);
 
@@ -40,28 +53,64 @@ export function useDraftFiles() {
   const update = (key: string, next: (file: DraftFile) => DraftFile) =>
     setFiles((list) => list.map((file) => (file.key === key ? next(file) : file)));
 
-  const add = React.useCallback((incoming: Iterable<File>) => {
-    const room = TIBO_MAX_ATTACHMENTS - current.current.length;
-    const list = [...incoming];
-    setNotice(list.length > room ? `You can send up to ${TIBO_MAX_ATTACHMENTS} files at a time.` : null);
-    for (const file of list.slice(0, Math.max(room, 0))) {
-      const key = crypto.randomUUID();
-      const preview = isImageType(file.type) && file.size <= TIBO_FILE_MAX_BYTES ? URL.createObjectURL(file) : null;
-      const base = { key, name: file.name || "File", size: file.size, preview };
-      setFiles((all) => [...all, { ...base, status: "uploading" }]);
-      const controller = new AbortController();
-      uploads.current.set(key, controller);
-      void uploadTiboFile(file, controller.signal).then((result) => {
-        uploads.current.delete(key);
-        if (controller.signal.aborted) return;
-        update(key, (draft) =>
-          result.ok
-            ? { ...base, preview: draft.preview, status: "ready", attachment: result.attachment }
-            : { ...base, preview: draft.preview, status: "failed", error: uploadErrorText(result.error) },
-        );
-      });
-    }
+  const upload = React.useCallback((file: File, base: DraftBase) => {
+    const { key } = base;
+    const controller = new AbortController();
+    uploads.current.set(key, controller);
+    void uploadTiboFile(file, { signal: controller.signal, voice: base.voice !== undefined }).then((result) => {
+      uploads.current.delete(key);
+      if (controller.signal.aborted) return;
+      update(key, () =>
+        result.ok
+          ? { ...base, status: "ready", attachment: result.attachment }
+          : { ...base, status: "failed", error: uploadErrorText(result.error) },
+      );
+    });
   }, []);
+
+  const add = React.useCallback(
+    (incoming: Iterable<File>) => {
+      const room = TIBO_MAX_ATTACHMENTS - current.current.length;
+      const list = [...incoming];
+      setNotice(list.length > room ? `You can send up to ${TIBO_MAX_ATTACHMENTS} files at a time.` : null);
+      for (const file of list.slice(0, Math.max(room, 0))) {
+        const key = crypto.randomUUID();
+        const preview = isImageType(file.type) && file.size <= TIBO_FILE_MAX_BYTES ? URL.createObjectURL(file) : null;
+        const base = { key, name: file.name || "File", size: file.size, preview };
+        setFiles((all) => [...all, { ...base, status: "uploading" }]);
+        upload(file, base);
+      }
+    },
+    [upload],
+  );
+
+  const addVoice = React.useCallback(
+    (wav: Uint8Array<ArrayBuffer>) => {
+      const file = new File([wav], "Voice note.wav", { type: "audio/wav" });
+      const base = {
+        key: crypto.randomUUID(),
+        name: "Voice note",
+        size: file.size,
+        preview: URL.createObjectURL(file),
+        voice: { file, wav },
+      };
+      setNotice(null);
+      setFiles((all) => [...all, { ...base, status: "uploading" }]);
+      upload(file, base);
+    },
+    [upload],
+  );
+
+  /** Uploads a voice note again: unlike a file, it can't be picked a second time. */
+  const retry = React.useCallback(
+    ({ key, name, size, preview, voice }: DraftFile) => {
+      if (!voice) return;
+      const base = { key, name, size, preview, voice };
+      update(key, () => ({ ...base, status: "uploading" }));
+      upload(voice.file, base);
+    },
+    [upload],
+  );
 
   const remove = React.useCallback((key: string) => {
     uploads.current.get(key)?.abort();
@@ -93,7 +142,8 @@ export function useDraftFiles() {
 
   const ready = files.flatMap((file) => (file.status === "ready" ? [file.attachment] : []));
   const uploading = files.some((file) => file.status === "uploading");
-  return { files, ready, uploading, notice, add, remove, clear, full: files.length >= TIBO_MAX_ATTACHMENTS };
+  const full = files.length >= TIBO_MAX_ATTACHMENTS;
+  return { files, ready, uploading, notice, setNotice, add, addVoice, retry, remove, clear, full };
 }
 
 export type DraftFiles = ReturnType<typeof useDraftFiles>;
@@ -103,6 +153,7 @@ const KIND_ICON: Record<TiboAttachment["kind"], LucideIcon> = {
   pdf: FileTextIcon,
   document: FileTextIcon,
   text: FileTextIcon,
+  voice: MicIcon,
   other: FileIcon,
 };
 
@@ -160,13 +211,73 @@ export function DraftTray({ drafts }: { drafts: DraftFiles }) {
     <div className="flex w-full min-w-0 flex-col gap-1.5">
       {drafts.files.length > 0 && (
         <ul aria-label="Files to send" className="flex w-full gap-2 overflow-x-auto pb-0.5 scrollbar-thin">
-          {drafts.files.map((file) => (
-            <DraftTile key={file.key} file={file} onRemove={() => drafts.remove(file.key)} />
-          ))}
+          {drafts.files.map((file) =>
+            file.voice ? (
+              <DraftVoice
+                key={file.key}
+                file={file}
+                wav={file.voice.wav}
+                onRemove={() => drafts.remove(file.key)}
+                onRetry={() => drafts.retry(file)}
+              />
+            ) : (
+              <DraftTile key={file.key} file={file} onRemove={() => drafts.remove(file.key)} />
+            ),
+          )}
         </ul>
       )}
       {drafts.notice && <p className="text-xs text-muted-foreground">{drafts.notice}</p>}
     </div>
+  );
+}
+
+/** A voice note to listen to before it's sent. */
+function DraftVoice({
+  file,
+  wav,
+  onRemove,
+  onRetry,
+}: {
+  file: DraftFile;
+  wav: Uint8Array;
+  onRemove: () => void;
+  onRetry: () => void;
+}) {
+  const failed = file.status === "failed";
+  return (
+    <li
+      className={cn(
+        "flex h-16 w-80 max-w-full shrink-0 items-center gap-1.5 rounded-xl border bg-background/70 pr-1.5 pl-2.5 text-foreground",
+        failed ? "border-destructive/60" : "border-composer-border/70",
+      )}
+    >
+      <VoicePlayer src={file.preview} wav={wav} seconds={voiceSeconds(file.size)} className="flex-1" />
+      {file.status === "uploading" && <Spinner aria-label="Uploading" className="size-4 text-muted-foreground" />}
+      {failed && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-destructive"
+          title={file.error}
+          onClick={onRetry}
+        >
+          <RotateCwIcon aria-hidden="true" />
+          Upload again
+        </Button>
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Remove voice note"
+        title="Remove voice note"
+        className="rounded-full text-muted-foreground"
+        onClick={onRemove}
+      >
+        <XIcon />
+      </Button>
+    </li>
   );
 }
 
@@ -288,11 +399,17 @@ export function MessageAttachments({
   mine: boolean;
 }) {
   const photos = attachments.filter((attachment) => attachment.kind === "image");
-  const files = attachments.filter((attachment) => attachment.kind !== "image");
+  const voices = attachments.filter((attachment) => attachment.kind === "voice");
+  const files = attachments.filter((attachment) => attachment.kind !== "image" && attachment.kind !== "voice");
   const [viewing, setViewing] = React.useState<TiboAttachment | null>(null);
   return (
     <div className="flex flex-col gap-1">
-      {photos.length > 0 && <PhotoGrid photos={photos} open={setViewing} squareBottom={hasText || files.length > 0} />}
+      {photos.length > 0 && (
+        <PhotoGrid photos={photos} open={setViewing} squareBottom={hasText || photos.length < attachments.length} />
+      )}
+      {voices.map((file) => (
+        <VoiceNote key={file.id} file={file} mine={mine} />
+      ))}
       {files.map((file) => (
         <FileCard key={file.id} file={file} mine={mine} />
       ))}

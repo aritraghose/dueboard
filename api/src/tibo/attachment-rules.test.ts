@@ -6,11 +6,20 @@ import {
   cleanFileName,
   contentDisposition,
   imageSize,
+  isVoiceWav,
   objectKey,
   serveHeaders,
   sniff,
+  spokenBody,
 } from "./attachment-rules.ts";
-import type { TiboAttachment } from "./protocol.ts";
+import {
+  previewText,
+  TIBO_FILE_MAX_BYTES,
+  TIBO_VOICE_MAX_SECONDS,
+  type TiboAttachment,
+  typedBody,
+  voiceSeconds,
+} from "./protocol.ts";
 
 const bytes = (...parts: (number[] | string)[]) =>
   new Uint8Array(parts.flatMap((part) => (typeof part === "string" ? [...new TextEncoder().encode(part)] : part)));
@@ -157,5 +166,76 @@ describe("withFiles", () => {
     expect(messages[0]).toEqual({ role: "user", content: "old" });
     expect(messages[2]).toEqual({ role: "user", content: [{ type: "text", text: "look" }, file] });
     expect(withFiles([{ role: "assistant", content: "x" }], [file])).toEqual([{ role: "assistant", content: "x" }]);
+  });
+});
+
+describe("voice notes", () => {
+  const wav = ({ rate = 16_000, channels = 1, seconds = 1 } = {}) => {
+    const out = new Uint8Array(44 + rate * channels * 2 * seconds);
+    const view = new DataView(out.buffer);
+    out.set(bytes("RIFF"), 0);
+    out.set(bytes("WAVEfmt "), 8);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, channels, true);
+    view.setUint32(24, rate, true);
+    view.setUint16(34, 16, true);
+    out.set(bytes("data"), 36);
+    return out;
+  };
+
+  test("only the app's own format counts", () => {
+    expect(isVoiceWav(wav())).toBe(true);
+    expect(isVoiceWav(wav({ rate: 44_100 }))).toBe(false);
+    expect(isVoiceWav(wav({ channels: 2 }))).toBe(false);
+    expect(isVoiceWav(wav().subarray(0, 44))).toBe(false);
+    expect(isVoiceWav(bytes("ID3 not a wav"))).toBe(false);
+  });
+
+  test("a WAV the user attaches as a file is not a voice note", () => {
+    expect(sniff(wav(), "lecture.wav").kind).toBe("other");
+  });
+
+  test("the size says how long it is, and the longest one can be uploaded", () => {
+    const longest = 44 + TIBO_VOICE_MAX_SECONDS * 32_000;
+    expect(voiceSeconds(longest)).toBe(TIBO_VOICE_MAX_SECONDS);
+    expect(longest).toBeLessThanOrEqual(TIBO_FILE_MAX_BYTES);
+    expect(attachmentLine({ name: "Voice note.wav", kind: "voice", size: 44 + 72 * 32_000 })).toBe(
+      "[Voice note, 1:12]",
+    );
+  });
+
+  test("what was said follows what was typed", () => {
+    expect(spokenBody("", ["Add milk to my list."])).toBe("Add milk to my list.");
+    expect(spokenBody("For Friday", ["Add milk.", "And eggs."])).toBe("For Friday\n\nAdd milk.\n\nAnd eggs.");
+    expect(spokenBody("Listen", [])).toBe("Listen");
+  });
+
+  test("the app can tell what was typed from what was said", () => {
+    const note = (transcript?: string): TiboAttachment => ({
+      id: "v",
+      name: "Voice note.wav",
+      kind: "voice",
+      mediaType: "audio/wav",
+      size: 100,
+      ...(transcript ? { transcript } : {}),
+    });
+    const attachments = [note("Add milk."), note("And eggs.")];
+    const words = ["Add milk.", "And eggs."];
+    expect(typedBody({ body: spokenBody("For Friday", words), attachments })).toBe("For Friday");
+    expect(typedBody({ body: spokenBody("", words), attachments })).toBe("");
+    expect(previewText({ body: spokenBody("", ["Add milk."]), attachments: [note("Add milk.")] })).toBe(
+      "🎤 Voice note",
+    );
+    // Not written out: all there is was typed.
+    expect(typedBody({ body: "For Friday", attachments: [note()] })).toBe("For Friday");
+    // Before the server has added the words.
+    expect(typedBody({ body: "For Friday", attachments })).toBe("For Friday");
+  });
+
+  test("its words are never checked as a stranger's file", async () => {
+    const { attachmentSafetyInput } = await import("./recall.ts");
+    const note: TiboAttachment = { id: "v", name: "Voice note.wav", kind: "voice", mediaType: "audio/wav", size: 100 };
+    const input = await attachmentSafetyInput(note, { bytes: async () => wav(), text: () => "Add milk to my list." });
+    expect(input).toBeNull();
   });
 });

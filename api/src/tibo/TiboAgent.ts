@@ -22,7 +22,7 @@ import { JOB_SCHEDULER_NAME, type JobScheduler } from "../jobs/JobScheduler.ts";
 import { proactiveRegistrationOf } from "../jobs/scheduler-rules.ts";
 import { createJobEnvelope, type JobPayloads, type ProactiveCheckInJobResult } from "../jobs/types.ts";
 import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
-import { type AiModel, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
+import { type AiModel, hearsAudio, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
 import { checkOutgoing, classify, type DecisionRunner, decisionRunner } from "../safety.ts";
 import {
@@ -40,6 +40,7 @@ import { memoryRunDetail, thinkingDetail, toolLabel } from "./activity-rules.ts"
 import {
   cleanFileName,
   serveHeaders,
+  spokenBody,
   TIBO_STORAGE_MAX_BYTES,
   TIBO_UPLOADS_PER_DAY,
   TURN_FILE_MAX_BYTES,
@@ -131,6 +132,7 @@ import {
   TIBO_MEDIA_LIMIT,
   TIBO_MEMORIES_PATH,
   TIBO_OLDER_PAGE,
+  TIBO_VOICE_HEADER,
   type TiboAttachment,
   type TiboClientFrame,
   type TiboConfirm,
@@ -178,6 +180,7 @@ import { retryCost, STREAM_RETRIES, streamRetryDelay } from "./stream-rules.ts";
 import { type MessageMeta, Thread } from "./thread.ts";
 import { type RelayTools, tiboTools } from "./tools.ts";
 import type { DayJson, SessionJson } from "./views.ts";
+import { transcribeVoice, twice } from "./voice.ts";
 
 const ERROR_BUBBLES = {
   model: "Okay, my brain just blue-screened. Nothing got sent, nothing got charged. Try me again in a sec?",
@@ -493,7 +496,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     const message = this.thread.add({
       id: messageId,
       role: "user",
-      body: text,
+      body: spokenBody(text, this.files.transcripts(attachments)),
       meta: {
         clientId: frame.clientId,
         ...(replyTo ? { replyTo } : {}),
@@ -596,6 +599,9 @@ export class TiboAgent extends Agent<AgentEnv> {
         cleanFileName(request.headers.get("x-file-name")),
         bytes,
         (name, file) => this.readDocument(name, file),
+        request.headers.has(TIBO_VOICE_HEADER)
+          ? (sound) => twice(() => transcribeVoice(this.env, this.name, sound))
+          : null,
       );
       return answer({ ok: true, attachment });
     } catch (error) {
@@ -963,10 +969,13 @@ export class TiboAgent extends Agent<AgentEnv> {
   }
 
   memoryCommit(leaseId: string, delta: MemoryCommitDelta): MemoryCommitResult {
-    const result = commitMemoryStore({ store: this.memory, files: this.files }, leaseId, delta);
+    const result = commitMemoryStore({ store: this.memory, files: this.files, thread: this.thread }, leaseId, delta);
     if (result.ok) {
+      for (const message of result.transcribed) this.send({ type: "updated", message });
       const memoriesChanged = result.upsertMemories.length;
-      const filesNoted = (delta.fileNotes ?? []).filter((entry) => !entry.skip && entry.result !== null).length;
+      const filesNoted = (delta.fileNotes ?? []).filter(
+        (entry) => !entry.skip && (entry.result !== null || entry.transcript),
+      ).length;
       const summariesWritten = (delta.summaries ?? []).length;
       const detail = memoryRunDetail({
         memories: memoriesChanged,
@@ -2286,14 +2295,18 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (attachments.length === 0) return withheld;
     const step = act?.step(
       "file",
-      attachments.length === 1 ? `Opening ${attachments[0]!.name}` : `Opening your ${attachments.length} files`,
+      attachments.every((attachment) => attachment.kind === "voice")
+        ? `Listening to your voice ${attachments.length === 1 ? "note" : "notes"}`
+        : attachments.length === 1
+          ? `Opening ${attachments[0]!.name}`
+          : `Opening your ${attachments.length} files`,
     );
     try {
       const parts = await fileContent(
         this.files,
         attachments,
         { bytes: TURN_FILE_MAX_BYTES, text: TURN_FILE_TEXT_MAX_LENGTH },
-        !readsPdfs(model),
+        { pdfs: readsPdfs(model), audio: hearsAudio(model) },
       );
       step?.end();
       return [...withheld, ...parts];

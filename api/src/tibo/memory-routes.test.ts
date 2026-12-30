@@ -199,6 +199,7 @@ function makePipelineModels(overrides: Partial<PipelineModels> = {}): PipelineMo
     embed: async (texts) => texts.map((_, i) => unitVector(i)),
     decide,
     readFileBytes: async () => null,
+    transcribe: async () => "",
     logGate: () => {},
     ...overrides,
   };

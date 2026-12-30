@@ -6,6 +6,7 @@ import {
   attachmentLine,
   capText,
   imageSize,
+  isVoiceWav,
   ORPHAN_TTL_MS,
   objectKey,
   sniff,
@@ -24,7 +25,7 @@ CREATE TABLE IF NOT EXISTS attachments (
   size INTEGER NOT NULL,
   width INTEGER,
   height INTEGER,
-  -- A text file's or document's text (capped), for the model.
+  -- A text file's or document's text (capped), for the model, or what a voice note says.
   text TEXT,
   text_truncated INTEGER NOT NULL DEFAULT 0,
   -- The message it was sent with; NULL until then.
@@ -81,6 +82,7 @@ const toAttachment = (row: Row): TiboAttachment => ({
   kind: row.kind,
   size: row.size,
   ...(row.width !== null && row.height !== null ? { width: row.width, height: row.height } : {}),
+  ...(row.kind === "voice" && row.text !== null ? { transcript: row.text } : {}),
 });
 
 export interface StoredAttachment {
@@ -89,6 +91,8 @@ export interface StoredAttachment {
   readonly textTruncated: boolean;
 }
 
+/** Writes out what a voice note says: "" when nobody speaks, null when it couldn't. */
+export type VoiceReader = (sound: Uint8Array<ArrayBuffer>) => Promise<string | null>;
 export type DocumentReader = (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>;
 
 export interface FileNote {
@@ -120,15 +124,27 @@ export class AttachmentStore {
     return { bytes: row.bytes ?? 0, uploads: row.uploads ?? 0 };
   }
 
-  async create(name: string, bytes: Uint8Array<ArrayBuffer>, readDocument: DocumentReader): Promise<TiboAttachment> {
+  async create(
+    name: string,
+    bytes: Uint8Array<ArrayBuffer>,
+    readDocument: DocumentReader,
+    transcribe: VoiceReader | null = null,
+  ): Promise<TiboAttachment> {
     const id = crypto.randomUUID();
-    const { kind, mediaType } = sniff(bytes, name);
+    const { kind, mediaType } =
+      transcribe && isVoiceWav(bytes) ? { kind: "voice" as const, mediaType: "audio/wav" } : sniff(bytes, name);
     const size = kind === "image" ? imageSize(bytes, mediaType) : null;
     let text: { text: string; truncated: boolean } | null = null;
     if (kind === "text") text = capText(new TextDecoder().decode(bytes));
     if (kind === "document" || kind === "pdf") {
       const read = await readDocument(name, bytes);
       if (read) text = capText(read);
+    }
+    let unheard = false;
+    if (kind === "voice" && transcribe) {
+      const said = await transcribe(bytes);
+      unheard = said === null;
+      if (said) text = capText(said);
     }
     await this.bucket.put(objectKey(this.userId, id), bytes, {
       httpMetadata: { contentType: mediaType },
@@ -146,7 +162,11 @@ export class AttachmentStore {
         size?.height ?? null,
         text && text.text.length > 0 ? text.text : null,
         text?.truncated ? 1 : 0,
-        kind === "other" || ((kind === "text" || kind === "document") && !text?.text) ? "skipped" : "pending",
+        // A voice note's words become the message itself, so it needs no note. One that couldn't be
+        // written out waits here for the memory job to try again.
+        kind === "other" || (kind === "voice" && !unheard) || ((kind === "text" || kind === "document") && !text?.text)
+          ? "skipped"
+          : "pending",
         Date.now(),
       )
       .one();
@@ -224,6 +244,11 @@ export class AttachmentStore {
     return claimed;
   }
 
+  /** What the voice notes among these files say. */
+  transcripts(files: readonly TiboAttachment[]): string[] {
+    return files.flatMap((file) => file.transcript ?? []);
+  }
+
   unsent(ids: readonly string[]): TiboAttachment[] {
     return [...new Set(ids)].flatMap((id) => {
       const row = this.sql.exec<Row>(`SELECT * FROM attachments WHERE id = ? AND message_id IS NULL`, id).toArray()[0];
@@ -263,6 +288,18 @@ export class AttachmentStore {
       NOTE_ATTEMPTS,
       id,
     );
+  }
+
+  /** Keeps what a voice note says, and returns the message it was sent with. */
+  saveTranscript(id: string, transcript: string): string | null {
+    const row = this.sql
+      .exec<{ message_id: string | null }>(
+        `UPDATE attachments SET text = ?, note_state = 'skipped' WHERE id = ? AND kind = 'voice' RETURNING message_id`,
+        transcript,
+        id,
+      )
+      .toArray()[0];
+    return row?.message_id ?? null;
   }
 
   /** No note is ever written for this file (the safety check withheld it). */
@@ -333,7 +370,7 @@ export async function fileContent(
   store: AttachmentStore,
   attachments: readonly TiboAttachment[],
   budget: FileBudget,
-  pdfAsText = false,
+  { pdfs, audio }: { readonly pdfs: boolean; readonly audio: boolean },
 ): Promise<(TextPart | FilePart)[]> {
   const parts: (TextPart | FilePart)[] = [];
   for (const attachment of attachments) {
@@ -342,7 +379,12 @@ export async function fileContent(
       parts.push(textPart(unreadableNote(attachment, "missing")));
       continue;
     }
-    const native = attachment.kind === "image" || (attachment.kind === "pdf" && PDF_AS_FILE && !pdfAsText);
+    const native =
+      attachment.kind === "image" ||
+      (attachment.kind === "pdf" && PDF_AS_FILE && pdfs) ||
+      (attachment.kind === "voice" && audio);
+    // Its words are already in the message.
+    if (attachment.kind === "voice" && !native && stored.text !== null) continue;
     if (native) {
       if (attachment.size > budget.bytes) {
         parts.push(textPart(unreadableNote(attachment, "budget")));

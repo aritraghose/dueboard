@@ -1,5 +1,11 @@
-import type { TiboActivity, TiboAttachment, TiboMessage, TiboQuote, TiboServerFrame } from "@dueboard/api/tibo";
-import { fileNames } from "./tibo-files.ts";
+import {
+  previewText,
+  type TiboActivity,
+  type TiboAttachment,
+  type TiboMessage,
+  type TiboQuote,
+  type TiboServerFrame,
+} from "@dueboard/api/tibo";
 
 export interface PendingMessage {
   readonly clientId: string;
@@ -240,9 +246,7 @@ export function createTiboStore() {
     send(text: string, replyTo?: TiboMessage, attachments: readonly TiboAttachment[] = []): boolean {
       const body = text.trim();
       if ((!body && attachments.length === 0) || !socket) return false;
-      const quote = replyTo
-        ? { id: replyTo.id, role: replyTo.role, body: replyTo.body || fileNames(replyTo.attachments) }
-        : undefined;
+      const quote = replyTo ? { id: replyTo.id, role: replyTo.role, body: previewText(replyTo) } : undefined;
       const pending: PendingMessage = {
         clientId: crypto.randomUUID(),
         body,

@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { VoiceNote } from "@/components/voice-note";
 import { useTiboFace, useTiboThread } from "@/hooks/use-tibo";
 import { useActivityLog, useCurrentActivity, useLastActivity, useSentFiles } from "@/hooks/use-tibo-activity";
 import { cn } from "@/lib/utils";
@@ -424,7 +425,7 @@ function Media() {
           <ul className="flex flex-col gap-1.5">
             {others.map((file) => (
               <li key={file.id}>
-                <FileCard file={file} mine={false} />
+                {file.kind === "voice" ? <VoiceNote file={file} mine={false} /> : <FileCard file={file} mine={false} />}
                 <p className="mt-0.5 px-1 text-xs text-muted-foreground">
                   Sent {new Date(file.sentAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
                 </p>

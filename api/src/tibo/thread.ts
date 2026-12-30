@@ -1,6 +1,9 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { withTranscript } from "./attachment-rules.ts";
 import {
+  fileNames,
+  previewText,
   TIBO_QUOTE_LENGTH,
   type TiboAttachment,
   type TiboConfirm,
@@ -145,9 +148,10 @@ export class Thread {
   quote(id: string): TiboQuote | null {
     const message = this.get(id);
     if (!message || message.role === "system_event") return null;
-    const text = message.body || (message.attachments ?? []).map((attachment) => `📎 ${attachment.name}`).join(", ");
-    const body = text.length > TIBO_QUOTE_LENGTH ? `${text.slice(0, TIBO_QUOTE_LENGTH - 1)}…` : text;
-    return { id: message.id, role: message.role, body };
+    const cut = (text: string) => (text.length > TIBO_QUOTE_LENGTH ? `${text.slice(0, TIBO_QUOTE_LENGTH - 1)}…` : text);
+    const body = cut(message.body || fileNames(message.attachments));
+    const shown = cut(previewText(message));
+    return { id: message.id, role: message.role, body, ...(shown !== body ? { shown } : {}) };
   }
 
   react(id: string, role: TiboRole, emoji: string | null): TiboMessage | null {
@@ -171,6 +175,23 @@ export class Thread {
          WHERE id = ? RETURNING *`,
         key,
         JSON.stringify(value),
+        id,
+      )
+      .toArray()[0];
+    return row ? toMessage(row) : null;
+  }
+
+  /** Adds what a voice note says to the message it was sent with. */
+  addTranscript(id: string, attachmentId: string, transcript: string): TiboMessage | null {
+    const message = this.get(id);
+    if (!message || message.flagged) return null;
+    const { body, attachments } = withTranscript(message, attachmentId, transcript);
+    const row = this.sql
+      .exec<Row>(
+        `UPDATE messages SET body = ?, meta = json_set(coalesce(meta, '{}'), '$.attachments', json(?))
+         WHERE id = ? RETURNING *`,
+        body,
+        JSON.stringify(attachments),
         id,
       )
       .toArray()[0];

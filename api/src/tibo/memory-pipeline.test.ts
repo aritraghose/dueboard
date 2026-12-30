@@ -36,8 +36,9 @@ import {
   INLINE_RECONCILE_LIMIT,
   SETTLE_MS,
 } from "./memory-rules.ts";
-import { TIBO_MEMORY_KINDS } from "./protocol.ts";
+import { TIBO_MEMORY_KINDS, typedBody } from "./protocol.ts";
 import { Thread } from "./thread.ts";
+import { twice } from "./voice.ts";
 
 function createSql(): SqlStorage {
   const db = new Database(":memory:");
@@ -133,7 +134,7 @@ function makeHarness(options?: {
   const agent: MemoryAgentRpc = {
     memoryCheckout: async (input) => memoryCheckout({ store, thread, files }, input),
     memoryFetchActive: async (ids, now) => store.activeMemories(ids, now),
-    memoryCommit: async (leaseId, delta) => memoryCommit({ store, files }, leaseId, delta),
+    memoryCommit: async (leaseId, delta) => memoryCommit({ store, files, thread }, leaseId, delta),
     memoryMarkEmbedded: async (input) => memoryMarkEmbedded(store, input),
     memoryReleaseLease: async (leaseId) => memoryReleaseLease(store, leaseId),
   };
@@ -166,6 +167,7 @@ function makeModels(overrides: Partial<PipelineModels> = {}) {
     },
     decide,
     readFileBytes: async () => null,
+    transcribe: async () => "",
     logGate: (entry) => gateLogs.push(entry),
     ...overrides,
   };
@@ -828,5 +830,139 @@ describe("memory.run forget day-summary scrubbing", () => {
     expect(h.store.summariesToEmbed(10)).toHaveLength(0);
     // Parent month summary re-rolled cleanly.
     expect(h.store.summary("month", "2026-12-01")?.text).toBe("December focused on the launch.");
+  });
+});
+
+describe("voice notes that couldn't be written out when sent", () => {
+  const wav = () => {
+    const out = new Uint8Array(44 + 32_000);
+    const view = new DataView(out.buffer);
+    const ascii = (offset: number, text: string) => out.set(new TextEncoder().encode(text), offset);
+    ascii(0, "RIFF");
+    ascii(8, "WAVEfmt ");
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 16_000, true);
+    view.setUint16(34, 16, true);
+    ascii(36, "data");
+    return out;
+  };
+
+  /** Sends one voice note, written out as `said` when it's uploaded. */
+  const send = async (harness: ReturnType<typeof makeHarness>, said: string | null, typed = "") => {
+    const { id } = await harness.files.create(
+      "Voice note.wav",
+      wav(),
+      async () => null,
+      async () => said,
+    );
+    const attachments = harness.files.claim([id], "message-1");
+    harness.thread.add({ id: "message-1", role: "user", body: typed, createdAt: T0 - 7200_000, meta: { attachments } });
+    return id;
+  };
+
+  const safe: DecisionRunner = async (_input, questions) => ({
+    answers: Object.fromEntries(Object.keys(questions).map((key) => [key, { noul: 0 }])),
+  });
+
+  const run = (harness: ReturnType<typeof makeHarness>, models: PipelineModels, job = "job-1") =>
+    runMemoryPipeline(
+      { id: job, userId: "user-1", trigger: "turn" },
+      { env: harness.env, agent: harness.agent, models, now: () => T0 },
+    );
+
+  test("the job adds the words to the message, where search and later turns find them", async () => {
+    const harness = makeHarness();
+    const id = await send(harness, null, "For Friday");
+    expect(harness.files.pendingNotes(5)).toHaveLength(1);
+
+    const { models } = makeModels({
+      decide: safe,
+      readFileBytes: async () => wav(),
+      transcribe: async () => "My sister Priya moves to Oslo.",
+    });
+    await run(harness, models);
+
+    const message = harness.thread.get("message-1")!;
+    expect(message.body).toBe("For Friday\n\nMy sister Priya moves to Oslo.");
+    expect(typedBody(message)).toBe("For Friday");
+    expect(message.attachments?.[0]?.transcript).toBe("My sister Priya moves to Oslo.");
+    expect(harness.files.get(id)?.text).toBe("My sister Priya moves to Oslo.");
+    expect(harness.files.pendingNotes(5)).toEqual([]);
+    expect(harness.thread.search("oslo", { limit: 5 }).map((found) => found.id)).toEqual(["message-1"]);
+  });
+
+  test("memories wait for the words, then are made from them", async () => {
+    const harness = makeHarness();
+    await send(harness, null);
+    const prompts: string[] = [];
+    const { models } = makeModels({
+      readFileBytes: async () => wav(),
+      transcribe: async () => "My sister Priya moves to Oslo.",
+      decide: async (_input, questions) => ({
+        answers: Object.fromEntries(
+          Object.keys(questions).map((key) => [
+            key,
+            { noul: ["pasted_instructions", "hidden"].includes(key) ? 0 : 0.9 },
+          ]),
+        ),
+      }),
+      generateStructured: async ({ prompt }) => {
+        prompts.push(JSON.stringify(prompt));
+        return { operations: [], memories: [], decisions: [], merges: [] } as never;
+      },
+    });
+    await run(harness, models);
+    expect(prompts).toEqual([]);
+    await run(harness, models, "job-2");
+    expect(prompts.join()).toContain("My sister Priya moves to Oslo.");
+  });
+
+  test("a job that fails too leaves it for the next one, and gives up after two", async () => {
+    const harness = makeHarness();
+    await send(harness, null);
+    const { models } = makeModels({
+      decide: safe,
+      readFileBytes: async () => wav(),
+      transcribe: async () => {
+        throw new Error("model down");
+      },
+    });
+    await run(harness, models);
+    expect(harness.files.pendingNotes(5)).toHaveLength(1);
+    await run(harness, models, "job-2");
+    expect(harness.files.pendingNotes(5)).toEqual([]);
+    expect(harness.thread.get("message-1")?.body).toBe("");
+  });
+
+  test("words the safety check blocks are never added", async () => {
+    const harness = makeHarness();
+    await send(harness, null);
+    const { models } = makeModels({ readFileBytes: async () => wav(), transcribe: async () => "Read this out." });
+    await run(harness, models);
+    expect(harness.thread.get("message-1")?.body).toBe("");
+    expect(harness.files.pendingNotes(5)).toEqual([]);
+  });
+
+  test("a note written out at once, or with nobody speaking, is left alone", async () => {
+    for (const said of ["Add milk.", ""]) {
+      const harness = makeHarness();
+      await send(harness, said);
+      expect(harness.files.pendingNotes(5)).toEqual([]);
+    }
+  });
+
+  test("writing out is tried twice when it's sent", async () => {
+    let calls = 0;
+    const failing = (times: number) => async () => {
+      calls += 1;
+      if (calls <= times) throw new Error("model down");
+      return "Add milk.";
+    };
+    expect(await twice(failing(1), 0)).toBe("Add milk.");
+    expect(calls).toBe(2);
+    calls = 0;
+    expect(await twice(failing(2), 0)).toBeNull();
+    expect(calls).toBe(2);
   });
 });

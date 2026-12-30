@@ -2,18 +2,26 @@ import {
   TIBO_AGENT,
   TIBO_FILE_MAX_BYTES,
   TIBO_FILES_PATH,
+  TIBO_VOICE_HEADER,
   type TiboAttachment,
   type TiboAttachmentKind,
   type TiboUpload,
 } from "@dueboard/api/tibo";
 
-export async function uploadTiboFile(file: File, signal?: AbortSignal): Promise<TiboUpload> {
+export async function uploadTiboFile(
+  file: File,
+  { signal, voice = false }: { signal?: AbortSignal; voice?: boolean } = {},
+): Promise<TiboUpload> {
   if (file.size === 0) return { ok: false, error: "empty" };
   if (file.size > TIBO_FILE_MAX_BYTES) return { ok: false, error: "too_large" };
   try {
     const response = await fetch(`/agents/${TIBO_AGENT}/me/${TIBO_FILES_PATH}`, {
       method: "POST",
-      headers: { "x-file-name": encodeURIComponent(file.name), "content-type": "application/octet-stream" },
+      headers: {
+        "x-file-name": encodeURIComponent(file.name),
+        "content-type": "application/octet-stream",
+        ...(voice ? { [TIBO_VOICE_HEADER]: "1" } : {}),
+      },
       body: file,
       signal,
     });
@@ -47,6 +55,7 @@ export const FILE_KIND_TAG: Record<TiboAttachmentKind, string> = {
   pdf: "red",
   document: "blue",
   text: "gray",
+  voice: "teal",
   other: "violet",
 };
 
@@ -61,10 +70,9 @@ export function fileKindLabel(attachment: Pick<TiboAttachment, "kind" | "name">)
       return ["xlsx", "xlsm", "xlsb", "xls", "ods", "numbers"].includes(extension) ? "Spreadsheet" : "Document";
     case "text":
       return extension && extension.length <= 5 ? extension.toUpperCase() : "Text";
+    case "voice":
+      return "Voice note";
     case "other":
       return extension && extension.length <= 5 ? extension.toUpperCase() : "File";
   }
 }
-
-export const fileNames = (attachments: readonly Pick<TiboAttachment, "name">[] = []) =>
-  attachments.map((attachment) => `📎 ${attachment.name}`).join(", ");

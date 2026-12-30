@@ -884,6 +884,8 @@ export interface MemoryCommitDelta {
     readonly id: string;
     readonly result: { readonly note: string; readonly memorable: boolean } | null;
     readonly skip?: boolean;
+    /** What a voice note says, when it couldn't be written out as it was sent. */
+    readonly transcript?: string;
   }[];
   readonly adds?: readonly {
     readonly text: string;
@@ -950,6 +952,8 @@ export interface MemoryMarkEmbeddedInput {
 export type MemoryCommitResult =
   | {
       readonly ok: true;
+      /** Messages that now have the words of their voice notes. */
+      readonly transcribed: readonly TiboMessage[];
       readonly upsertMemories: readonly MemoryRow[];
       readonly upsertSummaries: readonly SummaryRow[];
       readonly deleteVectorIds: readonly string[];
@@ -1176,18 +1180,23 @@ export function memoryCheckout(
 }
 
 export function memoryCommit(
-  deps: { readonly store: MemoryStore; readonly files?: AttachmentStore },
+  deps: { readonly store: MemoryStore; readonly files?: AttachmentStore; readonly thread?: Thread },
   leaseId: string,
   delta: MemoryCommitDelta,
 ): MemoryCommitResult {
-  const { store, files } = deps;
+  const { store, files, thread } = deps;
   const now = delta.now ?? Date.now();
   if (!store.hasLease(leaseId, now)) return { ok: false, reason: "lease_lost" };
 
+  const transcribed: TiboMessage[] = [];
   if (files && delta.fileNotes) {
     for (const entry of delta.fileNotes) {
       if (entry.skip) files.skipNote(entry.id);
-      else files.saveNote(entry.id, entry.result);
+      else if (entry.transcript) {
+        const messageId = files.saveTranscript(entry.id, entry.transcript);
+        const message = messageId && thread?.addTranscript(messageId, entry.id, entry.transcript);
+        if (message) transcribed.push(message);
+      } else files.saveNote(entry.id, entry.result);
     }
   }
 
@@ -1294,7 +1303,7 @@ export function memoryCommit(
   if (delta.jobId) store.recordCommittedJob(delta.jobId);
 
   store.releaseLease(leaseId);
-  return { ok: true, upsertMemories, upsertSummaries, deleteVectorIds };
+  return { ok: true, transcribed, upsertMemories, upsertSummaries, deleteVectorIds };
 }
 
 export function memoryMarkEmbedded(store: MemoryStore, input: MemoryMarkEmbeddedInput) {

@@ -20,7 +20,7 @@ export interface TiboMessage {
   readonly unanswered?: boolean;
 }
 
-export type TiboAttachmentKind = "image" | "pdf" | "text" | "document" | "other";
+export type TiboAttachmentKind = "image" | "pdf" | "text" | "document" | "voice" | "other";
 
 export interface TiboAttachment {
   readonly id: string;
@@ -30,7 +30,23 @@ export interface TiboAttachment {
   readonly size: number;
   readonly width?: number;
   readonly height?: number;
+  /** What a voice note says. The message's body has it too, for the model, memory and search. */
+  readonly transcript?: string;
 }
+
+type Sent = { readonly body: string; readonly attachments?: readonly TiboAttachment[] };
+
+/** What the user typed: a message's body without the words of its voice notes, which end it. */
+export const typedBody = ({ body, attachments = [] }: Sent): string => {
+  const said = attachments.flatMap(({ transcript }) => transcript ?? []).join("\n\n");
+  return said && body.endsWith(said) ? body.slice(0, -said.length).trimEnd() : body;
+};
+
+export const fileNames = (attachments: readonly TiboAttachment[] = []) =>
+  attachments.map(({ name, kind }) => (kind === "voice" ? "🎤 Voice note" : `📎 ${name}`)).join(", ");
+
+/** A message in one line, as the app shows it. */
+export const previewText = (message: Sent) => typedBody(message) || fileNames(message.attachments);
 
 export type TiboUpload =
   | { readonly ok: true; readonly attachment: TiboAttachment }
@@ -43,6 +59,20 @@ export const TIBO_FILES_PATH = "files";
 export const TIBO_FILE_MAX_BYTES = 10 * 1024 * 1024;
 export const TIBO_MAX_ATTACHMENTS = 4;
 export const TIBO_FILE_NAME_MAX_LENGTH = 120;
+
+// A voice note is always a WAV file of 16-bit mono sound at this rate, which every browser plays and
+// Gemini hears. Its size alone says how long it is.
+export const TIBO_VOICE_HEADER = "x-voice-note";
+export const TIBO_VOICE_RATE = 16_000;
+export const TIBO_VOICE_WAV_HEADER_BYTES = 44;
+/** Keeps a voice note under `TIBO_FILE_MAX_BYTES`. */
+export const TIBO_VOICE_MAX_SECONDS = 5 * 60;
+export const voiceSeconds = (size: number) => Math.max(size - TIBO_VOICE_WAV_HEADER_BYTES, 0) / (TIBO_VOICE_RATE * 2);
+export const voiceTime = (seconds: number) => {
+  const whole = Math.floor(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+};
+
 export const tiboFileUrl = (id: string, download = false) =>
   `/agents/${TIBO_AGENT}/me/${TIBO_FILES_PATH}/${encodeURIComponent(id)}${download ? "?download=1" : ""}`;
 
@@ -95,6 +125,8 @@ export interface TiboQuote {
   readonly id: string;
   readonly role: TiboRole;
   readonly body: string;
+  /** What the app shows instead of `body`, which has a voice note's words. */
+  readonly shown?: string;
 }
 
 export type TiboClientFrame =

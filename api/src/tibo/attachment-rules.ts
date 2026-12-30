@@ -1,4 +1,13 @@
-import { TIBO_FILE_NAME_MAX_LENGTH, type TiboAttachment, type TiboAttachmentKind } from "./protocol.ts";
+import {
+  TIBO_FILE_NAME_MAX_LENGTH,
+  TIBO_VOICE_RATE,
+  TIBO_VOICE_WAV_HEADER_BYTES,
+  type TiboAttachment,
+  type TiboAttachmentKind,
+  typedBody,
+  voiceSeconds,
+  voiceTime,
+} from "./protocol.ts";
 
 export const TIBO_STORAGE_MAX_BYTES = 500 * 1024 * 1024;
 export const TIBO_UPLOADS_PER_DAY = 100;
@@ -58,6 +67,37 @@ export function sniff(bytes: Uint8Array, name: string): { kind: TiboAttachmentKi
   return { kind: "other", mediaType: "application/octet-stream" };
 }
 
+/** Whether the bytes are a voice note as the app records them: a plain 16-bit mono WAV at the voice rate. */
+export function isVoiceWav(bytes: Uint8Array): boolean {
+  if (bytes.length <= TIBO_VOICE_WAV_HEADER_BYTES) return false;
+  if (!startsWith(bytes, ascii("RIFF")) || !startsWith(bytes, ascii("WAVEfmt "), 8)) return false;
+  if (!startsWith(bytes, ascii("data"), 36)) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return (
+    view.getUint16(20, true) === 1 &&
+    view.getUint16(22, true) === 1 &&
+    view.getUint32(24, true) === TIBO_VOICE_RATE &&
+    view.getUint16(34, true) === 16
+  );
+}
+
+/** A message's text: what was typed, then what each voice note says. */
+export const spokenBody = (typed: string, transcripts: readonly string[]) =>
+  [typed, ...transcripts].filter((part) => part.length > 0).join("\n\n");
+
+/** A message once one of its voice notes has been written out, which can be after it was sent. */
+export function withTranscript<T extends { readonly body: string; readonly attachments?: readonly TiboAttachment[] }>(
+  message: T,
+  attachmentId: string,
+  transcript: string,
+): T {
+  const attachments = (message.attachments ?? []).map((file) =>
+    file.id === attachmentId ? { ...file, transcript } : file,
+  );
+  const words = attachments.flatMap((file) => file.transcript ?? []);
+  return { ...message, attachments, body: spokenBody(typedBody(message), words) };
+}
+
 export function isText(bytes: Uint8Array): boolean {
   const sample = bytes.subarray(0, 64 * 1024);
   if (sample.length === 0 || sample.includes(0)) return false;
@@ -109,7 +149,7 @@ export function imageSize(bytes: Uint8Array, mediaType: string): { width: number
 }
 
 export const showsInline = (attachment: Pick<TiboAttachment, "kind">) =>
-  attachment.kind === "image" || attachment.kind === "pdf";
+  attachment.kind === "image" || attachment.kind === "pdf" || attachment.kind === "voice";
 
 export function contentDisposition(name: string, inline: boolean): string {
   const fallback = name.replace(/[^\x20-\x7E]|["\\%;]/g, "_");
@@ -143,6 +183,7 @@ const KIND_WORD: Record<TiboAttachmentKind, string> = {
   pdf: "PDF",
   text: "text file",
   document: "document",
+  voice: "voice note",
   other: "file",
 };
 
@@ -153,7 +194,9 @@ const escapeText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "
 export const attachmentLine = (
   attachment: Pick<TiboAttachment, "name" | "kind" | "size"> & { readonly ref?: string },
 ) =>
-  `[Attached ${KIND_WORD[attachment.kind]}: "${attachment.name.replace(/"/g, "'")}", ${formatBytes(attachment.size)}${refPart(attachment)}]`;
+  attachment.kind === "voice"
+    ? `[Voice note, ${voiceTime(voiceSeconds(attachment.size))}]`
+    : `[Attached ${KIND_WORD[attachment.kind]}: "${attachment.name.replace(/"/g, "'")}", ${formatBytes(attachment.size)}${refPart(attachment)}]`;
 
 const refPart = (file: { readonly kind: TiboAttachmentKind; readonly ref?: string }) =>
   file.kind === "image" && file.ref ? `, ref ${file.ref}` : "";

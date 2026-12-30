@@ -48,6 +48,8 @@ export interface AiModelInfo {
   readonly api: ModelApi;
   /** Whether PDFs go to the model as files; otherwise they go as their extracted text. */
   readonly pdfs: boolean;
+  /** Whether voice notes go to the model as sound; otherwise only their transcript goes. */
+  readonly audio: boolean;
   /** Reasoning effort for each kind of call. */
   readonly effort: Readonly<Record<ModelPurpose, ReasoningEffort>>;
 }
@@ -62,6 +64,7 @@ export const AI_MODEL_INFO = {
     requestModel: "gemini-helium",
     api: { kind: "google" },
     pdfs: true,
+    audio: true,
     effort: LOW,
   },
   "google/gemini-3.5-flash-lite": {
@@ -71,6 +74,7 @@ export const AI_MODEL_INFO = {
     requestModel: "gemini-3.5-flash-lite",
     api: { kind: "google" },
     pdfs: true,
+    audio: true,
     effort: LOW,
   },
   // Not tried yet (no credit).
@@ -81,6 +85,7 @@ export const AI_MODEL_INFO = {
     requestModel: "claude-opus-5-5",
     api: { kind: "anthropic" },
     pdfs: true,
+    audio: false,
     effort: LOW,
   },
   // Not tried yet (no credit).
@@ -91,6 +96,7 @@ export const AI_MODEL_INFO = {
     requestModel: "gpt-5.5",
     api: { kind: "openai" },
     pdfs: true,
+    audio: false,
     effort: LOW,
   },
   "meta/muse-spark-1.3": {
@@ -100,6 +106,7 @@ export const AI_MODEL_INFO = {
     requestModel: "muse-spark-1.3",
     api: { kind: "meta" },
     pdfs: true,
+    audio: false,
     effort: LOW,
   },
   "@cf/thinkingmachines/inkling-2-small": {
@@ -109,6 +116,7 @@ export const AI_MODEL_INFO = {
     requestModel: "@cf/thinkingmachines/inkling-2-small",
     api: { kind: "workers-ai" },
     pdfs: false,
+    audio: false,
     effort: LOW,
   },
 } as const satisfies Record<string, AiModelInfo>;

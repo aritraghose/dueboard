@@ -523,6 +523,8 @@ export async function attachmentSafetyInput(
     if (bytes) return [imageBlock(bytes, file.mediaType, "medium")];
   }
   if (file.kind === "image") return null;
+  // The user's own words. They're in the message, which is checked as such.
+  if (file.kind === "voice") return null;
   const text = reader.text(file.id);
   return text ? text : null;
 }
