@@ -18,7 +18,9 @@ bash .agents/setup
 bun run dev:check
 ```
 
-Setup is safe to repeat. The check prints one line per requirement and ends with what this machine can do:
+Setup installs the Bun version set as `BUN_VERSION` in `.agents/setup`, and is safe to repeat. When the project moves to a newer Bun, change it there, so every machine runs the same one.
+
+The check prints one line per requirement and ends with what this machine can do:
 
 - **Ready to run the whole app**: do everything below.
 - **Code, types and unit tests only**: do step 2, skip steps 3 and 4, and say in your summary that the running app wasn't checked. Don't work around it with a local Postgres or mocks.
