@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dueboard characters</title>
+<meta name="claude:search" content="A live gallery of four pixel-style characters, Tibo, Tometo, Poteto and Pixel, whose faces are animated displays. Choose an activity such as thinking, talking or updating the list and every face changes; compare body versions and small sizes.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5efe9,#10282d);--card:light-dark(#fffbee,#1a383e);--ink:light-dark(#12343a,#eaf6f1);--soft:light-dark(#3f5f64,#a9c6c4);--pick:light-dark(#0c6b70,#ffcf5a);--on:light-dark(#fff,#16282b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 ui-rounded,"Nunito Sans",Nunito,"Segoe UI",system-ui,sans-serif;padding-bottom:60px;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:32px 20px 0}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.05;margin:0 0 10px;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:27px;line-height:1.15;margin:0}
+p{margin:4px 0 0;color:var(--soft);max-width:66ch}
+a{color:inherit}
+.stage{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:14px;text-align:center}
+.buddy{position:relative;display:block;width:100%;aspect-ratio:1}
+.buddy img,.buddy svg{position:absolute;inset:0;width:100%;height:100%}
+.now{font-size:22px;font-weight:700;text-align:center;margin:8px auto 0;color:var(--ink)}
+fieldset{border:0;margin:16px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+legend{float:left;margin-right:6px;padding:0;min-width:92px}
+button{font:inherit;color:inherit;border:0;cursor:pointer;min-height:44px;border-radius:10px;background:var(--card);padding:0 14px}
+button[aria-pressed=true]{background:var(--pick);color:var(--on)}
+:focus-visible{outline:3px solid var(--pick);outline-offset:3px}
+section{margin-top:60px}
+.all{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:18px 10px;margin-top:16px;text-align:center;line-height:1.25}
+.sizes{display:grid;grid-template-columns:1fr 1fr;margin-top:16px}
+.sizes div{padding:20px;display:grid;gap:14px;background:#fffbee;color:#12343a}.sizes div+div{background:#142226;color:#eaf6f1}
+.sizes p{display:flex;flex-wrap:wrap;gap:14px;align-items:center;color:inherit;margin:0}.sizes b{width:44px;font-weight:400}
+@media(max-width:760px){.stage{grid-template-columns:1fr 1fr;max-width:460px;margin-inline:auto}.all{grid-template-columns:repeat(3,minmax(0,1fr))}.sizes{grid-template-columns:1fr}legend{float:none;width:100%}}
+</style></head><body>
+<main>
+<h1>Their faces show what they are doing</h1>
+<p>Tibo, Tometo, Poteto and Pixel, redrawn as people whose whole face is a screen. Choose an activity and all four change.</p>
+<div class="stage" id="stage"></div>
+<p class="now" id="now" role="status"></p>
+<fieldset id="acts"><legend>Activity</legend></fieldset>
+<fieldset id="forms"><legend>Body</legend></fieldset>
+<section><h2>Every activity</h2><p>All twelve at once, on whoever you choose.</p><fieldset id="who"><legend>Character</legend></fieldset><div class="all" id="all"></div></section>
+<section><h2>At the sizes the app uses</h2><p>The display stays live at every size. At 20 pixels the simplest activities read best.</p><div class="sizes" id="sizes"></div></section>
+</main>
+<script src="faces.js"></script>
+<script>{
+const $=i=>document.getElementById(i);
+const FORMS={bust:['Head and shoulders',50,-1],head:['Head only',50,-5],whole:['Full body',61,-1]};
+const LIGHT={tibo:['#1b2f78','#f2703c'],tometo:['#7d2018','#e8402c'],poteto:['#74400f','#f58a3c'],pixel:['#0e4a48','#ec7a34']};
+const saved={form:'bust'};
+try{const old=JSON.parse(localStorage.getItem('characters'))||{};if(FORMS[old.form])saved.form=old.form;}catch{}
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const LABELS={idle:'Hanging out',listening:'Listening',thinking:'Thinking',talking:'Talking',searching:'Searching',writing:'Writing',listing:'Updating the list',scheduling:'Setting a reminder',done:'All done',cheering:'Cheering you on',oops:'Something went wrong',sleeping:'Resting'};
+const names=Object.keys(FACES);
+const light=(svg,face,t)=>{const{main,soft}=FACES[face].cells(t);[main,soft].forEach((cells,i)=>{const d=cells.map(([x,y])=>`M${x+.07} ${y+.07}h.86v.86h-.86z`).join('');if(svg.children[i].getAttribute('d')!==d)svg.children[i].setAttribute('d',d)})};
+let auto=!calm,chosen='idle',who='tibo',since=0;
+const buddy=(look,size,act='')=>{const[,n,top]=FORMS[saved.form],[m,s]=LIGHT[look];
+return `<span class="buddy" style="${size<60?`width:${size}px`:''}"><img src="${look}-${saved.form}.webp" alt=""><svg viewBox="${-n/2} ${top} ${n} ${n}" data-act="${act}" aria-hidden="true"><path fill="${m}"/><path fill="${s}"/></svg></span>`};
+const cast=()=>[['tibo','Tibo'],['tometo','Tometo'],['poteto','Poteto'],['pixel','Pixel']];
+const press=(id,test)=>$(id).querySelectorAll('button').forEach(b=>{b.setAttribute('aria-pressed',test(b.value))});
+const options=(id,list)=>{$(id).insertAdjacentHTML('beforeend',list.map(([v,l])=>`<button type="button" value="${v}">${l}</button>`).join(''))};
+options('acts',[['auto','Play all'],...names.map(n=>[n,LABELS[n]])]);
+options('forms',Object.entries(FORMS).map(([k,v])=>[k,v[0]]));
+options('who',[['tibo','Tibo'],['tometo','Tometo'],['poteto','Poteto'],['pixel','Pixel']]);
+let lit=[];
+const draw=()=>{
+$('stage').innerHTML=cast().map(([l,n])=>`<div>${buddy(l,300)}${n}</div>`).join('');
+
+const look=who;
+$('all').innerHTML=names.map(n=>`<div>${buddy(look,180,n)}${LABELS[n]}</div>`).join('');
+const rows=[48,32,20].map(z=>`<p><b>${z} px</b>${cast().map(([l])=>buddy(l,z)).join('')}</p>`).join('');
+$('sizes').innerHTML=`<div>${rows}</div><div>${rows}</div>`;
+press('forms',v=>v===saved.form);press('who',v=>v===who);
+try{localStorage.setItem('characters',JSON.stringify(saved))}catch{}
+lit=[...document.querySelectorAll('.buddy svg')];paint(performance.now()/1000)};
+const paint=t=>{lit.forEach(s=>{const a=s.dataset.act||chosen;light(s,a,calm?FACES[a].still:s.dataset.act?t:t-since)})};
+const act=n=>{chosen=n;since=performance.now()/1000;$('now').textContent=LABELS[n];press('acts',v=>v===(auto?'auto':n))};
+$('acts').onclick=e=>{const v=e.target.value;if(!v)return;auto=v==='auto';act(auto?names[0]:v);paint(performance.now()/1000)};
+$('forms').onclick=e=>{const b=e.target.closest('button');if(b){saved.form=b.value;draw()}};
+$('who').onclick=e=>{const b=e.target.closest('button');if(b){who=b.value;draw()}};
+act('idle');draw();
+let last=0;
+const tick=ms=>{if(ms-last>80){last=ms;const t=performance.now()/1000;if(auto&&t-since>4.2)act(names[(names.indexOf(chosen)+1)%names.length]);paint(performance.now()/1000)}requestAnimationFrame(tick)};
+if(!calm)requestAnimationFrame(tick);
+}</script></body></html>
