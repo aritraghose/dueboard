@@ -1,6 +1,6 @@
 import { BetterAuth } from "@alchemy.run/better-auth";
 import { CloudflareHyperdrive } from "@alchemy.run/better-auth/CloudflareHyperdrive";
-import { ALCHEMY_DEV } from "alchemy";
+import { ALCHEMY_DEV, Stack } from "alchemy";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { username } from "better-auth/plugins";
 import * as Config from "effect/Config";
@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import type {} from "zod/v4/core";
 import { Hyperdrive, NeonDatabase } from "./database.ts";
+import { devLoginPlugins } from "./dev-login.ts";
 import { USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from "./domain/model.ts";
 import { isValidUsername } from "./domain/social/username-rules.ts";
 
@@ -34,6 +35,9 @@ const makeAuth = Effect.gen(function* () {
     clientSecret: Redacted.value(yield* Config.Redacted("GOOGLE_CLIENT_SECRET")),
   };
 
+  const { stage } = yield* Stack;
+  const dev = yield* ALCHEMY_DEV;
+
   return yield* BetterAuth({
     basePath: "/api/auth",
     baseURL: Option.getOrUndefined(baseURL),
@@ -44,6 +48,8 @@ const makeAuth = Effect.gen(function* () {
         maxUsernameLength: USERNAME_MAX_LENGTH,
         usernameValidator: isValidUsername,
       }),
+      // Empty in every deployed app.
+      ...devLoginPlugins({ dev, stage }),
     ],
     session: {
       cookieCache: { enabled: true, maxAge: 60 },

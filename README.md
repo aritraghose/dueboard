@@ -142,6 +142,7 @@ bun run dev:web   # terminal 2, open the printed websiteUrl
 - Ports are fixed (`api/src/dev-ports.ts`): ApiWorker 1337, DomainWorker 1338, website 1339, AgentWorker 1340.
 - Dev uses a real Neon branch (stage `dev_$USER`) and no Hyperdrive. Commit generated files in `api/migrations/`.
 - Under `alchemy dev`, Turnstile uses Cloudflare's test keys and Tibo's `dev/*` routes are on (seeding a thread, running check-ins and memory jobs now).
+- **Dev sign-in**: under `alchemy dev`, open `http://localhost:1339/api/auth/dev/login/bea` to sign in without Google as `@beatest`, or `/cal` for `@caltest`. Add `?returnTo=/tasks` to land on another page. It creates the user on first use, answers only on localhost, and doesn't exist in a deployed app (`api/src/dev-login.ts`).
 - Remove dev resources with `alchemy destroy --stage dev_$USER` in `web`, then `api`.
 - `bun run build` type-checks both workspaces. `cd api && bun test` runs the unit tests (pure rules, prompts, the Ask agent's walls, time zones).
 - On a machine with little memory, stop the dev servers before `bun run build`.
