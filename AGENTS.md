@@ -3,8 +3,9 @@ Helpful resources to build apps using Alchemy on Cloudflare:
 
 Important:
 - Confirm with me before each deploy. Don't batch.
-- Do NOT instruct me to export CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN. Alchemy stores credentials in profiles — `alchemy profile edit` (or the first `alchemy deploy`) prompts interactively for OAuth or an API token and saves it to ~/.alchemy/profiles.json.
+- Do NOT instruct me to export CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN. Alchemy stores credentials in profiles — `alchemy profile edit` (or the first `alchemy deploy`) prompts interactively for OAuth or an API token and saves it to ~/.alchemy/profiles.json. The one exception is a cloud coding environment, which has no profile: it uses the variables in `notes/cloud-agents.md`, for the separate development accounts only.
 - To check a change in the running app, sign in without Google by opening `http://localhost:1339/api/auth/dev/login/bea` (or `/cal`, a second user) in the browser you test with. It works only under `alchemy dev`.
+- In a cloud coding environment (Amp, Claude, Codex, Antigravity, Devin or any other), read `notes/cloud-agents.md` first: setup, what can run there, how to verify a change, and what never to do.
 - This project uses Bun.
 - Never add, install or upgrade any dependency without asking me first (security and supply-chain safety): name the package and why it is needed, then wait for my yes.
 - Add dependencies with `bun add <pkg> --catalog` (add `-d` for dev dependencies), run from the workspace that needs them (`api/` or `web/`).

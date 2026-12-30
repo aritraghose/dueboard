@@ -9,7 +9,8 @@
     "lint": "biome check",
     "lint:fix": "biome check --write",
     "dev:api": "cd api && bun run dev",
-    "dev:web": "tsc -b && cd web && bun run dev"
+    "dev:web": "tsc -b && cd web && bun run dev",
+    "dev:check": "cd api && bun scripts/dev-check.ts"
   },
   "workspaces": {
     "packages": [
