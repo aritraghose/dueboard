@@ -22,7 +22,11 @@ describe("usernameProblem", () => {
   test("keeps the app's own names and staff-sounding ones", () => {
     expect(usernameProblem("Tibo")).toBe("tibo");
     expect(usernameProblem("Tometo")).toBe("tometo");
+    for (const name of ["poteto", "Bubble", "PIXEL", "sloppy", "bloat", "Kernel"]) {
+      expect(usernameProblem(name)).toBe("agent");
+    }
     expect(usernameProblem("tibo_fan")).toBeNull();
+    expect(usernameProblem("pixel_art")).toBeNull();
     expect(usernameProblem("DueboardHQ")).toBe("reserved");
     expect(usernameProblem("the_admin")).toBe("reserved");
   });

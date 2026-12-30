@@ -34,6 +34,7 @@ const PROBLEM_MESSAGES: Record<UsernameProblem, string> = {
   reserved: "Usernames can't include “Dueboard” or “Admin”.",
   tibo: "That username is reserved.",
   tometo: "That username is reserved.",
+  agent: "That username is reserved.",
 };
 
 type Availability = "checking" | "available" | "taken" | null;
@@ -258,5 +259,7 @@ function tiboOnProblem(problem: UsernameProblem, typed: string): string {
       return "That's my name. Get your own.";
     case "tometo":
       return "That's Tometo's name. I'm not telling her you tried.";
+    case "agent":
+      return "That one's saved for a friend of mine. Pick another?";
   }
 }
