@@ -1,6 +1,7 @@
 import type { FilePart, ModelMessage, TextPart } from "ai";
 import { fileLine } from "./attachment-rules.ts";
 import { joinBubbles, reactionLine } from "./bubbles.ts";
+import { callNote } from "./call-rules.ts";
 import { imageRef } from "./image-rules.ts";
 import { CONTEXT_BUDGET_TOKENS, estimateTokens, MIN_RECENT_MESSAGES } from "./memory-rules.ts";
 import {
@@ -196,7 +197,7 @@ export const toModelMessages = (
   const out: { role: "user" | "assistant"; parts: string[]; turnId: string; reaction?: string }[] = [];
   let reaction: string | undefined;
   const rows = recent.flatMap((message): TiboMessage[] => {
-    if (message.role !== "tibo") return [message];
+    if (message.role !== "tibo" && !message.call) return [message];
     const appNote = (suffix: string, body: string): TiboMessage => ({
       id: `${message.id}:${suffix}`,
       turnId: `${message.id}:${suffix}`,
@@ -205,6 +206,9 @@ export const toModelMessages = (
       createdAt: message.createdAt,
     });
     const note = actionNote(message.receipts, message.confirm);
+    if (message.call) {
+      return [{ ...message, body: callNote(message) }, ...(note ? [appNote("actions", note)] : [])];
+    }
     const made = madeImagesNote(message.attachments ?? [], fileNote);
     const { attachments: _pictures, ...bubble } = message;
     return [

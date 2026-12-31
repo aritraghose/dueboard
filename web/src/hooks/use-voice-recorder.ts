@@ -1,5 +1,6 @@
 import { TIBO_VOICE_MAX_SECONDS, TIBO_VOICE_RATE } from "@dueboard/api/tibo";
 import * as React from "react";
+import { microphoneProblem } from "@/lib/microphone";
 import { encodeVoice, voiceLevel } from "@/lib/voice";
 
 /** How often the live wave gets a new bar. */
@@ -17,14 +18,6 @@ interface Take {
   startedAt: number;
   stop: () => void;
 }
-
-const startError = (error: unknown) => {
-  const name = error instanceof DOMException ? error.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError")
-    return "The microphone is blocked. Allow it for this site in your browser, then try again.";
-  if (name === "NotFoundError") return "No microphone found. Connect one, then try again.";
-  return "Couldn't start the microphone. Check that no other app is using it, then try again.";
-};
 
 /** What the browser recorded, in its own format, as sound at the voice rate in one channel. */
 async function toVoice(recording: Blob): Promise<Uint8Array<ArrayBuffer>> {
@@ -137,7 +130,7 @@ export function useVoiceRecorder({
       mine.startedAt = performance.now();
       setPhase("recording");
     } catch (error) {
-      end(mine.dropped ? null : startError(error));
+      end(mine.dropped ? null : microphoneProblem(error));
     }
   }, []);
 

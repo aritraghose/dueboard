@@ -6,6 +6,7 @@ import {
   previewText,
   TIBO_QUOTE_LENGTH,
   type TiboAttachment,
+  type TiboCall,
   type TiboConfirm,
   type TiboMessage,
   type TiboQuote,
@@ -51,7 +52,11 @@ export type MessageMeta = {
   readonly attachments?: readonly TiboAttachment[];
   readonly flagged?: boolean;
   readonly unanswered?: boolean;
+  readonly call?: TiboCall;
 } & Record<string, unknown>;
+
+/** A voice call is stored as an app event, but it's something the user said. */
+const IS_CALL = `json_extract(coalesce(meta, '{}'), '$.call') IS NOT NULL`;
 
 /** How far back a message sent again is recognised. */
 const RESEND_WINDOW = 200;
@@ -84,6 +89,7 @@ const toMessage = (row: Row): TiboMessage => {
     ...(Array.isArray(meta.attachments) && meta.attachments.length > 0 ? { attachments: meta.attachments } : {}),
     ...(meta.flagged === true ? { flagged: true } : {}),
     ...(meta.unanswered === true ? { unanswered: true } : {}),
+    ...(meta.call ? { call: meta.call } : {}),
   };
 };
 
@@ -236,7 +242,9 @@ export class Thread {
   lastMessageAt(): number | null {
     return (
       this.sql
-        .exec<{ at: number | null }>(`SELECT max(created_at) AS at FROM messages WHERE role != 'system_event'`)
+        .exec<{ at: number | null }>(
+          `SELECT max(created_at) AS at FROM messages WHERE role != 'system_event' OR ${IS_CALL}`,
+        )
         .one().at ?? null
     );
   }
@@ -291,19 +299,23 @@ export class Thread {
     return this.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM messages WHERE seq > ?`, afterSeq).one().n;
   }
 
+  /** The messages with something the user said, calls included. */
   countUserAfter(afterSeq: number): number {
     return this.sql
-      .exec<{ n: number }>(`SELECT count(*) AS n FROM messages WHERE role = 'user' AND seq > ?`, afterSeq)
+      .exec<{ n: number }>(
+        `SELECT count(*) AS n FROM messages WHERE (role = 'user' OR ${IS_CALL}) AND seq > ?`,
+        afterSeq,
+      )
       .one().n;
   }
 
   search(
     match: string,
     options: { from?: number; to?: number; limit: number },
-  ): { id: string; role: TiboRole; createdAt: number; snippet: string }[] {
+  ): { id: string; role: TiboRole; call: boolean; createdAt: number; snippet: string }[] {
     return this.sql
-      .exec<{ id: string; role: TiboRole; created_at: number; snippet: string }>(
-        `SELECT m.id, m.role, m.created_at, snippet(messages_fts, 0, '', '', '…', 24) AS snippet
+      .exec<{ id: string; role: TiboRole; call: number; created_at: number; snippet: string }>(
+        `SELECT m.id, m.role, m.created_at, json_extract(coalesce(m.meta, '{}'), '$.call') IS NOT NULL AS call, snippet(messages_fts, 0, '', '', '…', 24) AS snippet
          FROM messages_fts f JOIN messages m ON m.seq = f.rowid
          WHERE messages_fts MATCH ? AND m.created_at >= ? AND m.created_at < ?
            AND json_extract(coalesce(m.meta, '{}'), '$.flagged') IS NOT 1
@@ -314,7 +326,13 @@ export class Thread {
         options.limit,
       )
       .toArray()
-      .map((row) => ({ id: row.id, role: row.role, createdAt: row.created_at, snippet: row.snippet }));
+      .map((row) => ({
+        id: row.id,
+        role: row.role,
+        call: row.call === 1,
+        createdAt: row.created_at,
+        snippet: row.snippet,
+      }));
   }
 
   clear() {

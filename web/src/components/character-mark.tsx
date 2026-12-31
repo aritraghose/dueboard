@@ -8,6 +8,8 @@ export interface CharacterMarkProps {
   face?: CharacterFace;
   /** Whether the screen moves. Off for avatars that repeat down a list. */
   live?: boolean;
+  /** How loud they are right now, 0 to 1, for a talking face that follows a real voice. */
+  voice?: () => number;
 }
 
 /* One clock moves every live screen on the page. */
@@ -33,9 +35,11 @@ function onFrame(paint: (seconds: number) => void) {
 function Screen({
   face,
   live,
+  voice,
   color,
   cheek,
-}: Required<Pick<CharacterMarkProps, "face" | "live">> & { color: string; cheek: string }) {
+}: Required<Pick<CharacterMarkProps, "face" | "live">> &
+  Pick<CharacterMarkProps, "voice"> & { color: string; cheek: string }) {
   const main = useRef<SVGPathElement>(null);
   const soft = useRef<SVGPathElement>(null);
   const still = drawFace(face);
@@ -44,11 +48,11 @@ function Screen({
     if (!live || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const since = performance.now() / 1000;
     return onFrame((now) => {
-      const next = drawFace(face, now - since);
+      const next = drawFace(face, now - since, voice?.());
       if (main.current?.getAttribute("d") !== next.main) main.current?.setAttribute("d", next.main);
       if (soft.current?.getAttribute("d") !== next.soft) soft.current?.setAttribute("d", next.soft);
     });
-  }, [face, live]);
+  }, [face, live, voice]);
 
   return (
     // The avatar's window onto the drawing grid, as in design/characters/characters.ts.
@@ -67,11 +71,12 @@ export function CharacterMark({
   className,
   face = "idle",
   live = true,
+  voice,
 }: CharacterMarkProps & { picture: string; color: string; cheek: string }) {
   return (
     <span aria-hidden="true" className={cn("relative block size-5 shrink-0 select-none", className)}>
       <img src={picture} alt="" draggable={false} className="absolute inset-0 size-full dark:character-edge" />
-      <Screen key={`${face}-${live}`} face={face} live={live} color={color} cheek={cheek} />
+      <Screen key={`${face}-${live}`} face={face} live={live} voice={voice} color={color} cheek={cheek} />
     </span>
   );
 }

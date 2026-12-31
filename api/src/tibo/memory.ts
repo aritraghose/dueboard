@@ -1,6 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import type { AttachmentStore, FileNote, StoredAttachment } from "./attachments.ts";
+import { spokenMessages } from "./call-rules.ts";
 import { dayIn, startOfDayIn } from "./dates.ts";
 import { EMBEDDING_MODEL } from "./embeddings.ts";
 import {
@@ -1085,7 +1086,8 @@ export function memoryCheckout(
     }
   }
 
-  const readForExtract = thread.after(extractedSeq, EXTRACT_MAX);
+  // A call counts as what was said on it, line by line.
+  const readForExtract = thread.after(extractedSeq, EXTRACT_MAX).flatMap(spokenMessages);
   const waitingIndex = readForExtract.findIndex((message) => {
     if (message.flagged || !message.attachments || message.attachments.length === 0) return false;
     return [...files.notes(message.attachments.map((attachment) => attachment.id)).values()].some(
@@ -1093,7 +1095,11 @@ export function memoryCheckout(
     );
   });
   const extractMessages = waitingIndex === -1 ? readForExtract : readForExtract.slice(0, waitingIndex);
-  const unsummarizedMessages = thread.after(summarizedSeq, 600);
+  const unsummarizedMessages = thread
+    .after(summarizedSeq, 600)
+    .map((message) =>
+      message.call ? { ...message, body: `The user and Tibo talked on a voice call. ${message.body}` } : message,
+    );
   const dirtyRollups = [...store.dirtyRollups()].sort();
 
   const attachmentIds = new Set<string>();

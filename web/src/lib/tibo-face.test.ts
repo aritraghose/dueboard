@@ -68,9 +68,11 @@ test("every face stays on the screen, moving or still", () => {
   for (const face of Object.keys(FACES) as CharacterFace[]) {
     expect(drawFace(face).main).not.toBe("");
     for (let t = 0; t < 12; t += 0.09) {
-      const { main, soft } = FACES[face].cells(t);
-      for (const [x, y] of [...main, ...soft]) {
-        expect(x >= -12 && x <= 12 && y >= 18 && y <= 33).toBe(true);
+      for (const loud of [undefined, 0, 1]) {
+        const { main, soft } = FACES[face].cells(t, loud);
+        for (const [x, y] of [...main, ...soft]) {
+          expect(x >= -12 && x <= 12 && y >= 18 && y <= 33).toBe(true);
+        }
       }
     }
   }

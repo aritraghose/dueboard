@@ -16,11 +16,13 @@ export const RESUME_WITHIN_MS = 10 * 60_000;
  * its receipts; only the charge may be missing.
  */
 export type TurnStage = "running" | "written" | "stopped" | "settled";
-export type TurnKind = "reply" | "relay" | "confirm";
+export type TurnKind = "reply" | "relay" | "confirm" | "call";
 
 /** What a tool call was about to change, saved before it does. */
 export type Intent =
   | { readonly kind: "domain"; readonly call: DomainCall }
+  /** Changes that waited for the user's yes on a call. */
+  | { readonly kind: "held"; readonly calls: readonly DomainCall[] }
   | { readonly kind: "relay_send"; readonly to: string; readonly message: string }
   | { readonly kind: "relay_answer"; readonly relayId: string; readonly answer: string }
   | { readonly kind: "relay_decline"; readonly relayId: string }
@@ -205,6 +207,11 @@ export class TurnLog {
   /** The id the database knows a change by, the same however often the turn is resumed. */
   key(callId: string): string {
     return `${this.id}:${callId}`;
+  }
+
+  /** Replaces what the turn was opened with, such as what has been said on a call so far. */
+  keep(payload: unknown) {
+    this.sql.exec(`UPDATE open_turns SET payload = ? WHERE id = ?`, json(payload), this.id);
   }
 
   read(view: TurnView) {

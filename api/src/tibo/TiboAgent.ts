@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { AgentEnv } from "../AgentWorker.ts";
 import { AI_MODELS, modelForFamily } from "../domain/core/ai-models.ts";
 import { RELAY_UNITS_PER_SIDE } from "../domain/relays/relay-constants.ts";
-import { AI_UNITS_PER_MESSAGE } from "../domain/usage/usage-constants.ts";
+import { AI_UNITS_PER_CHARGE_MAX, AI_UNITS_PER_MESSAGE } from "../domain/usage/usage-constants.ts";
 import {
   type DomainBinding,
   type DomainResult,
@@ -24,7 +24,7 @@ import { createJobEnvelope, type JobPayloads, type ProactiveCheckInJobResult } f
 import { MAX_CHAT_MESSAGE_LENGTH } from "../limits.ts";
 import { type AiModel, hearsAudio, languageModel, logModelUsage, modelOptions, readsPdfs } from "../models.ts";
 import { IMAGE_SHAPES, type ImageReference, type ImageShape, museImage } from "../muse-image.ts";
-import { checkOutgoing, classify, type DecisionRunner, decisionRunner } from "../safety.ts";
+import { checkOutgoing, classify, confirmsPerson, type DecisionRunner, decisionRunner } from "../safety.ts";
 import {
   type DomainCall,
   failedReceipt,
@@ -48,9 +48,24 @@ import {
 } from "./attachment-rules.ts";
 import { AttachmentStore, fileContent } from "./attachments.ts";
 import { BUBBLE_DELIMITER, BubbleSplitter, reactionLine, reactionOf, typingDelayMs } from "./bubbles.ts";
+import { Call, type CallPayload, CallRefused, type CallSetup } from "./call.ts";
+import {
+  CALL_START,
+  callLength,
+  callMessages,
+  callSeconds,
+  joinSpelled,
+  namesPerson,
+  pastDate,
+  pastDateAnswer,
+  type ScriptMark,
+  soundsLikeNo,
+  spokenDates,
+} from "./call-rules.ts";
 import {
   buildTurnContext,
   type ContextSection,
+  formatNow,
   RECENT_STEP,
   RECENT_WINDOW,
   recentWindowStart,
@@ -101,7 +116,7 @@ import {
   nextTurnMemoryJob,
   shouldEnqueueMemoryRun,
 } from "./memory-rules.ts";
-import { PERSONA } from "./persona.ts";
+import { CALL_PERSONA, PERSONA } from "./persona.ts";
 import { type CheckInOutcome, ProactiveStore } from "./proactive.ts";
 import {
   type CheckInFocus,
@@ -122,6 +137,7 @@ import {
   triggerLine,
 } from "./proactive-rules.ts";
 import {
+  callBody,
   TIBO_ACTIVITY_PAGE,
   TIBO_ACTIVITY_PATH,
   TIBO_FILE_MAX_BYTES,
@@ -134,6 +150,7 @@ import {
   TIBO_OLDER_PAGE,
   TIBO_VOICE_HEADER,
   type TiboAttachment,
+  type TiboCallEnd,
   type TiboClientFrame,
   type TiboConfirm,
   type TiboMessage,
@@ -210,6 +227,8 @@ const TOOL_STALL_MS = 300_000;
 
 const MEMORY_JOB_DELAY_S = 60;
 
+const CALL_CHARGE_MESSAGES = AI_UNITS_PER_CHARGE_MAX / AI_UNITS_PER_MESSAGE;
+
 const RELAY_TURN_WINDOW = 12;
 const RELAY_TURN_RETRY_S = 10;
 
@@ -263,6 +282,8 @@ export class TiboAgent extends Agent<AgentEnv> {
     /** Set once the reply has read the thread. Until then a new message is simply read with the rest. */
     steers?: Steers;
   } | null = null;
+  /** The call the user is on. There's one at a time, next to whatever goes on in the chat. */
+  private call: Call | null = null;
   private running = false;
   private owed = false;
 
@@ -420,6 +441,10 @@ export class TiboAgent extends Agent<AgentEnv> {
   }
 
   onMessage(connection: Connection, raw: WSMessage) {
+    if (typeof raw !== "string") {
+      if (this.call?.isWith(connection)) this.call.sound(raw);
+      return;
+    }
     const allowed = this.allowFrame(connection.id);
     const frame = parseFrame(raw);
     if (!frame) return;
@@ -465,6 +490,22 @@ export class TiboAgent extends Agent<AgentEnv> {
 
     if (frame.type === "stop") {
       this.stopReply();
+      return;
+    }
+
+    if (frame.type === "callStart") {
+      this.startCall(connection, frame.callId);
+      return;
+    }
+
+    if (frame.type === "callResume") {
+      if (this.call?.id === frame.callId && !this.call.over) this.call.rejoin(connection);
+      else this.sendTo(connection, { type: "call", callId: frame.callId, event: { kind: "ended", end: "lost" } });
+      return;
+    }
+
+    if (frame.type === "callEnd") {
+      if (this.call?.id === frame.callId) this.call.finish("you");
       return;
     }
 
@@ -515,6 +556,7 @@ export class TiboAgent extends Agent<AgentEnv> {
 
   onClose(connection: Connection) {
     this.frameCounts.delete(connection.id);
+    if (this.call?.isWith(connection)) this.call.left();
     const remaining = [...this.getConnections()].filter((other) => other.id !== connection.id);
     if (remaining.length === 0 && this.hasUnread()) this.syncUnread(true);
   }
@@ -531,6 +573,8 @@ export class TiboAgent extends Agent<AgentEnv> {
   }
 
   async wipe() {
+    this.call?.finish("lost");
+    await this.call?.done;
     for (const connection of this.getConnections()) connection.close(4000, "Account deleted");
     await this.jobScheduler()
       .unregisterProactiveUser(this.name)
@@ -1124,7 +1168,7 @@ export class TiboAgent extends Agent<AgentEnv> {
         now,
         at: slot.at,
         lastMessageAt: this.thread.lastMessageAt(),
-        busy: this.running,
+        busy: this.running || this.call !== null,
         lastSeenAt: this.proactive.getNumber("last_seen_at"),
       },
       {
@@ -1739,6 +1783,8 @@ export class TiboAgent extends Agent<AgentEnv> {
           const { actionId, before } = turn.payload as ConfirmPayload;
           const action = this.actions.get(actionId);
           if (action) confirmed.set(actionId, await this.runConfirmed(action, before, log, resumable));
+        } else if (turn.kind === "call") {
+          await this.recoverCall(turn, log, confirmed);
         } else if (turn.kind === "relay") {
           await this.relayTurn(turn.payload as RelayTurn, turn.id, resumable);
         } else if (resumable && turn.stage === "running") await this.turn(turn, confirmed);
@@ -1813,6 +1859,7 @@ export class TiboAgent extends Agent<AgentEnv> {
       if (!make) ledger.receipts.push(failedReceipt(call, result.error.message));
       return { error: result.error.message, code: result.error.tag };
     }
+    if (intent.kind === "held") return this.makeHeld(intent.calls, callId, key, ledger, make);
     if (intent.kind === "reminder") {
       const reminder = this.reminders.get(intent.reminderId);
       if (!reminder) return { error: NOT_MADE };
@@ -2393,6 +2440,30 @@ export class TiboAgent extends Agent<AgentEnv> {
     return this.runConfirmed(settled, before, log, true);
   }
 
+  /** Makes the changes the user said yes to on a call. */
+  private async makeHeld(
+    calls: readonly DomainCall[],
+    callId: string,
+    key: string,
+    ledger: TurnLedger,
+    make: boolean,
+  ): Promise<unknown> {
+    const results: { did?: string; error?: string }[] = [];
+    for (const [index, call] of calls.entries()) {
+      const result = await this.changeOnce(call, `${key}:${index}`, make);
+      if (result.ok) {
+        ledger.record(receiptFor(call, result.value), call.keys, `${callId}:${index}`);
+        results.push({ did: call.done });
+      } else {
+        if (!make) ledger.receipts.push(failedReceipt(call, result.error.message));
+        results.push({ error: `${call.summary}: ${result.error.message}` });
+      }
+    }
+    return results.every((result) => result.error)
+      ? { error: results.map((result) => result.error).join("; ") }
+      : { status: "done", results };
+  }
+
   private async runConfirmed(action: PendingAction, before: readonly TiboReceipt[], log: TurnLog, make: boolean) {
     const receipts: TiboReceipt[] = [];
     const changed = new Set<string>();
@@ -2435,7 +2506,7 @@ export class TiboAgent extends Agent<AgentEnv> {
     if (message) this.send({ type: "updated", message });
   }
 
-  private relayTools(source: () => string, log: TurnLog): RelayTools {
+  private relayTools(source: () => string, log: TurnLog, spoken?: SpokenRelays): RelayTools {
     const relays = relayClient(this.env.DOMAIN, this.name);
     const failure = (error: { tag: string; message: string; details?: Record<string, unknown> }) => ({
       error: error.message,
@@ -2473,25 +2544,34 @@ export class TiboAgent extends Agent<AgentEnv> {
           error: `That message from @${shown.person.username} isn't waiting for an answer any more (${card.status}).`,
         } as const;
       }
-      const since = this.thread
-        .after(card.cardSeq, 200)
-        .filter((message) => message.role === "user")
-        .map((message) => message.body)
-        .join("\n");
+      const since = spoken
+        ? source()
+        : this.thread
+            .after(card.cardSeq, 200)
+            .filter((message) => message.role === "user")
+            .map((message) => message.body)
+            .join("\n");
       if (!since) return { error: "The user hasn't said what to answer yet. Ask them first." } as const;
       return { username: shown.person.username, name: shown.person.name, since };
     };
     return {
       send: async (callId, to, message) => {
-        const target = await relays.check(to);
-        if (!target.ok) return failure(target.error);
+        const target = await relays.check(spoken ? joinSpelled(to) : to);
+        if (!target.ok) {
+          const failed = failure(target.error);
+          return spoken && target.error.tag === "UserNotFound" ? { ...failed, ...(await spoken.misheard()) } : failed;
+        }
+        const unsure = await spoken?.unsure(target.value);
+        if (unsure) return unsure;
         const refusal = await refused(source(), message, target.value);
         if (refusal) return refusal;
+        if (spoken?.stopped(callId)) return { error: "Not sent: the user spoke first.", code: "Stopped" };
         log.intend(callId, { kind: "relay_send", to: target.value.username, message });
         const sent = await relays.send(target.value.username, message, log.key(callId));
         if (!sent.ok) return failure(sent.error);
         this.showSent(sent.value);
         this.reachPeer(sent.value);
+        spoken?.sent(`Asked @${target.value.username}`);
         return {
           status: "done",
           to: `@${target.value.username}`,
@@ -2510,6 +2590,7 @@ export class TiboAgent extends Agent<AgentEnv> {
           return failure(result.error);
         }
         this.relayClosedHere(result.value);
+        spoken?.sent(`Answered @${allowed.username}`);
         return { status: "done", sent: `@${allowed.username} gets: “${answer}”` };
       },
       decline: async (callId, relayId) => {
@@ -2526,6 +2607,329 @@ export class TiboAgent extends Agent<AgentEnv> {
         return result.ok ? relayListView(result.value, this.withheldRelays()) : failure(result.error);
       },
     };
+  }
+
+  // ─── Voice calls ──────────────────────────────────────────────────────────────────────────────
+
+  private startCall(connection: Connection, callId: string) {
+    const current = this.call;
+    if (current && !current.over && !current.waiting) {
+      if (current.id !== callId) {
+        this.sendTo(connection, {
+          type: "call",
+          callId,
+          event: { kind: "ended", end: "lost", problem: "You're already on a call with Tibo somewhere else." },
+        });
+      }
+      return;
+    }
+    // The old one was only waiting for its app to come back.
+    current?.finish("lost");
+    const call = new Call(callId, connection, {
+      env: this.env as unknown as ConstructorParameters<typeof Call>[2]["env"],
+      userId: this.name,
+      prepare: (started) => this.prepareCall(started),
+      save: (setup, ended) => this.saveCall(callId, setup, ended),
+      changed: (keys) => this.send({ type: "changed", keys: [...keys] }),
+    });
+    this.call = call;
+    void this.keepAliveWhile(async () => {
+      await call.start();
+      await call.done;
+      if (this.call === call) this.call = null;
+      await this.scheduleAfterTurn();
+    }).catch((error: unknown) => console.error("A call failed", error));
+  }
+
+  /** Gathers what a turn in the chat would, for a whole call. */
+  private async prepareCall(call: Call): Promise<CallSetup> {
+    const userId = this.name;
+    if (this.thread.get(call.id)) throw new CallRefused("That call is already over.");
+    const { success } = await this.env.CHAT_RATE_LIMIT.limit({ key: userId });
+    if (!success) throw new CallRefused("You're calling too often. Give it a minute and try again.");
+    const { allowed, usage, profile } = await tiboClient(this.env.DOMAIN).turn(userId, AI_UNITS_PER_MESSAGE);
+    if (!allowed) {
+      this.send({ type: "usage", remaining: usage.remaining, limit: usage.limit });
+      throw new CallRefused("You've used all your messages for this month, and calls use them too.", "limit");
+    }
+    this.proactive.set("last_seen_at", Date.now());
+    this.memory.set("time_zone", profile.timeZone);
+    this.memory.set("first_name", profile.firstName);
+
+    const now = new Date();
+    const today = dayIn(profile.timeZone, now);
+    const recent = this.recentWindow();
+    const recall: RecallContext = {
+      env: this.env,
+      userId,
+      store: this.memory,
+      thread: this.thread,
+      timeZone: profile.timeZone,
+      today,
+    };
+    const lastWords = recent
+      .filter((message) => message.role === "user" && !message.flagged)
+      .slice(-4)
+      .map((message) => message.body)
+      .join("\n")
+      .slice(-1000);
+    const [snapshot, memories] = await Promise.all([
+      this.snapshot(today, profile.timeZone),
+      recallMemories(recall, lastWords),
+    ]);
+
+    const log = this.journal.open(call.id, "call");
+    const ledger = new TurnLedger();
+    const refs = new MemoryRefs(log.refs());
+    const act = this.activity.start({ kind: "call", label: "On a call with you" });
+    const { system, messages } = buildTurnContext({
+      persona: CALL_PERSONA,
+      profile,
+      now,
+      recent,
+      sections: [storySection(this.memory, today), snapshot, memoriesSection(memories, refs, profile.timeZone)].filter(
+        (section): section is ContextSection => section !== null,
+      ),
+      fileNote: (id) => this.files.notes([id]).get(id)?.note ?? null,
+    });
+    // The live model takes no earlier turns of its own, so the chat goes in as text.
+    const chat = messages
+      .map(
+        ({ role, content }) =>
+          `${role === "assistant" ? "You" : "Them"}: ${typeof content === "string" ? content : ""}`,
+      )
+      .join("\n");
+    const instructions = `${system}\n\n## Your latest chat, before this call\nYou two wrote this. It's already answered: don't reply to it, just know it.\n${chat}\n\n## Dates for this call\nIt's ${formatNow(now, profile.timeZone)} for them. When they say a day, use exactly these dates in tools:\n${spokenDates(today)}`;
+
+    const words = () => call.script.words();
+    let heldAt: ScriptMark | null = null;
+    const tools = tiboTools({
+      domain: this.dev ? this.devDomain() : this.env.DOMAIN,
+      userId,
+      timeZone: profile.timeZone,
+      today,
+      ledger,
+      confirmPending: async (toolCallId, approve) => {
+        const pending = ledger.held.length > 0 ? null : this.actions.current(Date.now());
+        if (ledger.held.length === 0 && !pending) return { error: "Nothing is waiting for the user's go-ahead." };
+        if (approve && !(await call.answered(heldAt ?? CALL_START))) {
+          return { error: "They haven't answered yet. Say what's waiting, ask for a yes or no, and wait for it." };
+        }
+        if (pending) {
+          if (approve) log.intend(toolCallId, { kind: "confirm", actionId: pending.id });
+          return this.answerPending(pending.id, approve);
+        }
+        const calls = ledger.held.splice(0);
+        heldAt = null;
+        if (!approve) return { status: "cancelled", nothingChanged: true };
+        log.intend(toolCallId, { kind: "held", calls });
+        return this.makeHeld(calls, toolCallId, log.key(toolCallId), ledger, true);
+      },
+      memory: {
+        search: (input) => searchConversation(recall, refs, input),
+        remember: async (input) => {
+          await call.heard();
+          const res = await remember(recall, refs, {
+            ...input,
+            sourceMessageId: null,
+            callId: call.id,
+            turn: { userText: words(), readUntrusted: ledger.readUntrusted },
+          });
+          if (res.memory && res.memory.expiresAt !== null) {
+            void this.syncMemorySchedule().catch((error: unknown) =>
+              console.error("Syncing memory schedule after remember failed", error),
+            );
+          }
+          return res.answer;
+        },
+        forget: async (input) => {
+          const res = await forget(recall, refs, input);
+          for (const scrub of res.scrubs) {
+            await this.enqueueMemoryRun(0, "forget", {
+              scrubDays: scrub.days,
+              forgottenText: scrub.forgottenText,
+            }).catch((error: unknown) => console.error("Enqueuing forget summary scrub failed", error));
+          }
+          return res.answer;
+        },
+      },
+      reminders: this.reminderTools(profile.timeZone, today, log),
+      relays: this.relayTools(words, log, this.spokenRelays(call, ledger)),
+      images: { make: async (input) => this.drawOnCall(call, ledger, input, log) },
+      log,
+    });
+    const pastDates = new Set<string>();
+    // Saying "tap Confirm" makes no sense out loud, so what's waiting comes with its own next step.
+    const spoken = Object.fromEntries(
+      Object.entries(tools).map(([name, entry]) => {
+        const { execute } = entry;
+        if (!execute) return [name, entry];
+        return [
+          name,
+          {
+            ...entry,
+            execute: async (input: never, options: never) => {
+              const past = pastDate(name, input, today);
+              if (past && !pastDates.has(past)) {
+                pastDates.add(past);
+                return pastDateAnswer(past, today);
+              }
+              const held = ledger.held.length;
+              const output: unknown = await execute(input, options);
+              if (ledger.held.length <= held) return output;
+              heldAt = call.script.mark();
+              return {
+                ...(output as object),
+                next: "Not done yet. Say what's waiting and ask for a yes or no, out loud. Once they've answered, call confirm_action.",
+              };
+            },
+          },
+        ];
+      }),
+    ) as ToolSet;
+    return {
+      instructions,
+      tools: {
+        ...journaled(spoken, log, ledger, () => refs.save()),
+        end_call: tool({
+          description:
+            "Hang up. Only after the user said goodbye or asked to end the call, and after you've said a short goodbye yourself.",
+          inputSchema: z.object({}),
+        }),
+      },
+      ledger,
+      log,
+      act,
+      maxSeconds: callSeconds(usage.remaining),
+    };
+  }
+
+  /** Nothing goes to another person on a call before the user has said yes to their exact username. */
+  private spokenRelays(call: Call, ledger: TurnLedger): SpokenRelays {
+    const asked = new Map<string, ScriptMark>();
+    const confirmed = new Set<string>();
+    const ask = ({ username, name }: { username: string; name: string }) => {
+      asked.set(username, call.script.mark());
+      return {
+        status: "needs_confirmation",
+        person: `${name}, @${username}`,
+        next: `Nothing was sent. Ask out loud if they mean this exact person, saying the handle, like: "By ${name}, you mean the ${name} with the handle @${username}, right?" Wait for their answer. After a clear yes, call relay_message again with to "@${username}".`,
+      };
+    };
+    return {
+      unsure: async (person) => {
+        await call.heard();
+        if (confirmed.has(person.username)) return null;
+        const at = asked.get(person.username);
+        if (at === undefined) return ask(person);
+        const answer = await call.answered(at);
+        if (!answer) {
+          return {
+            error: `Nothing was sent: they haven't answered whether they mean @${person.username}. Ask, then wait for their answer.`,
+            code: "NotConfirmed",
+          };
+        }
+        const yes =
+          (await confirmsPerson(this.safetyRunner(), answer, person.username)) ??
+          (namesPerson(answer.asked, person.username) && !soundsLikeNo(answer.said));
+        if (!yes) return ask(person);
+        confirmed.add(person.username);
+        return null;
+      },
+      stopped: (callId) => call.spokeOver(callId),
+      misheard: async () => {
+        const result = await this.env.DOMAIN.run(this.name, "GetSocialOverview", {}).catch(() => null);
+        if (!result?.ok) return {};
+        const { connections } = result.value as { connections: { person: { username: string; name: string } }[] };
+        return {
+          theirConnections: connections
+            .slice(0, MISHEARD_CONNECTIONS)
+            .map(({ person }) => `${person.name}, @${person.username}`),
+          next: "Names are easy to mishear. If one of their connections sounds like what they said, ask if they mean that one, saying the handle. Otherwise ask them to spell the username.",
+        };
+      },
+      // Shown like any other change, on the call and on its card.
+      sent: (text) => ledger.receipts.push({ text }),
+    };
+  }
+
+  /** A picture takes up to a couple of minutes, so the call goes on while it's drawn. */
+  private async drawOnCall(
+    call: Call,
+    ledger: TurnLedger,
+    input: Parameters<TiboAgent["makeImage"]>[1],
+    log: TurnLog,
+  ): Promise<unknown> {
+    void this.keepAliveWhile(async () => {
+      const result = (await this.makeImage(ledger, input, log)) as { error?: string };
+      if (result.error) {
+        call.note(`the picture couldn't be made: ${result.error}`);
+        return;
+      }
+      for (const picture of ledger.images.splice(0)) {
+        this.showBubble(call.id, { id: crypto.randomUUID(), step: 0, said: { picture } });
+      }
+      ledger.receipts.push({ text: "Sent a picture to the chat" });
+      call.did("Sent a picture to the chat");
+    }).catch((error: unknown) => {
+      console.error("Drawing on a call failed", error);
+      call.note("the picture couldn't be made. Tell them.");
+    });
+    return {
+      status: "started",
+      next: "It's being drawn and will show up in the chat in a minute or so. Say so in a few words and carry on talking.",
+    };
+  }
+
+  /** Puts a call that's over in the chat, with what was said and done on it, and charges for it. */
+  private async saveCall(
+    callId: string,
+    { ledger, log, act }: Pick<CallSetup, "ledger" | "log"> & { readonly act?: Activity },
+    { startedAt, savedAt, lines, end }: CallPayload & { readonly end: TiboCallEnd },
+  ) {
+    const seconds = Math.max(0, Math.round((savedAt - startedAt) / 1000));
+    if (!this.thread.get(callId)) {
+      const message = this.thread.add({
+        id: callId,
+        role: "system_event",
+        turnId: callId,
+        body: callBody(lines),
+        meta: { call: { startedAt, seconds, end } },
+      });
+      this.send({ type: "bubble", message });
+      this.settleTurnActions(callId, ledger);
+    }
+    this.proactive.set("last_seen_at", Date.now());
+    act?.end("done", [callLength(seconds), turnDetail(ledger)].filter(Boolean).join(". "));
+    await this.chargeCall(callId, seconds);
+    log.close();
+  }
+
+  private async chargeCall(callId: string, seconds: number) {
+    const usage = usageClient(this.env.DOMAIN);
+    let after: { remaining: number; limit: number } | null = null;
+    // One charge can only be so big, so a long call is several.
+    for (let left = callMessages(seconds), part = 0; left > 0; left -= CALL_CHARGE_MESSAGES, part += 1) {
+      const units = Math.min(left, CALL_CHARGE_MESSAGES) * AI_UNITS_PER_MESSAGE;
+      const key = `usage:${callId}:${part}`;
+      const charge = () => usage.record(this.name, units, "tibo_reply", callId, key);
+      after = await charge()
+        .catch(charge)
+        .catch((error: unknown) => {
+          console.error("Recording a call's usage failed", error);
+          return after;
+        });
+    }
+    if (after) this.send({ type: "usage", remaining: after.remaining, limit: after.limit });
+  }
+
+  /** A restart ended this call. What was said and done on it is kept. */
+  private async recoverCall(turn: OpenTurn, log: TurnLog, confirmed: ReadonlyMap<string, unknown>) {
+    const payload = turn.payload as CallPayload | null;
+    if (!payload) return;
+    const ledger = new TurnLedger(log.ledger());
+    await this.settleCalls(log, ledger, false, confirmed);
+    await this.saveCall(turn.id, { ledger, log }, { ...payload, end: "lost" });
   }
 
   /** Relays whose text the safety check withheld, kept so list_relays never shows it to the model. */
@@ -2882,6 +3286,19 @@ export class TiboAgent extends Agent<AgentEnv> {
   }
 }
 
+/** What passing messages on takes on a call, where a name is heard and not read. */
+interface SpokenRelays {
+  /** What to answer the model until the user has said yes to this exact person. */
+  unsure(person: { readonly username: string; readonly name: string }): Promise<object | null>;
+  /** Whether the user started talking before it was sent. */
+  stopped(callId: string): boolean;
+  /** The people it may have been, when nobody has the name that was heard. */
+  misheard(): Promise<object>;
+  sent(text: string): void;
+}
+
+const MISHEARD_CONNECTIONS = 40;
+
 const CHECK_IN_LABEL: Record<ProactiveKind, string> = {
   morning_plan: "Morning check-in",
   deadline_nudge: "Deadline nudge",
@@ -2965,6 +3382,13 @@ function parseFrame(raw: WSMessage): TiboClientFrame | null {
   if (frame.type === "read") return { type: "read" };
   if (frame.type === "retry") return { type: "retry" };
   if (frame.type === "stop") return { type: "stop" };
+  if (
+    (frame.type === "callStart" || frame.type === "callResume" || frame.type === "callEnd") &&
+    typeof frame.callId === "string" &&
+    /^[\w-]{8,64}$/.test(frame.callId)
+  ) {
+    return { type: frame.type, callId: frame.callId };
+  }
   if (frame.type === "loadOlder" && typeof frame.beforeId === "string" && frame.beforeId.length <= 64) {
     return { type: "loadOlder", beforeId: frame.beforeId };
   }

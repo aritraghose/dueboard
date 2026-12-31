@@ -23,6 +23,9 @@ export const BACKGROUND_MODEL: AiModel = "google/gemini-3.5-flash-lite";
 // cutoffs first, since each model spreads its probabilities differently.
 export const DECISION_MODEL: DecisionModel = "google/gemini-decision-2";
 
+// The live model behind voice calls with Tibo: `id` is the gateway catalog's, `requestModel` Google's own.
+export const CALL_MODEL = { id: "google/gemini-live-1", requestModel: "gemini-live-1", voice: "Puck" } as const;
+
 // ─── The catalog ────────────────────────────────────────────────────────────────────────────────
 // One entry per model: adding a model is one entry here (plus its family, if it starts one).
 // `api` says how `api/src/models.ts` reaches it, always through the stage's AI Gateway:

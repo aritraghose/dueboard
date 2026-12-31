@@ -31,6 +31,7 @@ export const TIBO_RPCS = [
   "CreateGoal",
   "UpdateGoal",
   "SetGoalProgress",
+  "GetSocialOverview",
   "AdjustGoalProgress",
   "PauseGoal",
   "ResumeGoal",

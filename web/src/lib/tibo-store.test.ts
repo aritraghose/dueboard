@@ -6,7 +6,7 @@ function connect(store = createTiboStore()) {
   const sent: TiboClientFrame[] = [];
   const receive = (frame: TiboServerFrame) => store.receiveRaw(JSON.stringify(frame));
   const open = (messages: readonly TiboMessage[] = []) => {
-    store.attach({ send: (data) => sent.push(JSON.parse(data)) });
+    store.attach({ send: (data) => sent.push(JSON.parse(data as string)) });
     receive({ type: "history", messages, hasMore: false, unread: false });
   };
   open();

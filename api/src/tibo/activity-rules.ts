@@ -41,6 +41,7 @@ const TOOL_LABELS: Record<string, string> = {
   cancel_reminder: "Cancelling a reminder",
   confirm_action: "Doing what you confirmed",
   make_image: "Making a picture",
+  end_call: "Hanging up",
 };
 
 export const toolLabel = (name: string) => TOOL_LABELS[name] ?? "Working on it";

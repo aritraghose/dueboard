@@ -18,6 +18,8 @@ export interface TiboMessage {
   readonly flagged?: boolean;
   /** Tibo's reply to it failed or never started. The user can ask for it again. */
   readonly unanswered?: boolean;
+  /** A voice call that ended. The body is what was said, one line per turn: read it with `callLines`. */
+  readonly call?: TiboCall;
 }
 
 export type TiboAttachmentKind = "image" | "pdf" | "text" | "document" | "voice" | "other";
@@ -72,6 +74,57 @@ export const voiceTime = (seconds: number) => {
   const whole = Math.floor(seconds);
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 };
+
+// ─── Voice calls ────────────────────────────────────────────────────────────────────────────────
+// The sound goes both ways as binary frames of 16-bit mono sound: the caller's at `TIBO_VOICE_RATE`,
+// Tibo's at `TIBO_CALL_RATE`. Everything else about a call is in the `call…` frames.
+
+export const TIBO_CALL_RATE = 24_000;
+export const TIBO_CALL_MAX_SECONDS = 30 * 60;
+/** How long a call waits for a caller whose connection dropped. */
+export const TIBO_CALL_REJOIN_MS = 20_000;
+/** The most sound one frame carries: a second of it. */
+export const TIBO_CALL_FRAME_MAX_BYTES = TIBO_VOICE_RATE * 2;
+
+/** Who or what ended a call: `you` hung up, `tibo` did, or it ran out of time, messages, talk or connection. */
+export type TiboCallEnd = "you" | "tibo" | "time" | "limit" | "quiet" | "lost";
+
+export interface TiboCall {
+  readonly startedAt: number;
+  readonly seconds: number;
+  readonly end: TiboCallEnd;
+}
+
+export interface TiboCallLine {
+  readonly who: "user" | "tibo";
+  readonly text: string;
+}
+
+const CALL_SPEAKER = { user: "User", tibo: "Tibo" } as const;
+
+export const callBody = (lines: readonly TiboCallLine[]) =>
+  lines.map(({ who, text }) => `${CALL_SPEAKER[who]}: ${text.replace(/\s+/g, " ").trim()}`).join("\n");
+
+export const callLines = (body: string): TiboCallLine[] =>
+  body.split("\n").flatMap((line): TiboCallLine[] => {
+    const said = /^(User|Tibo): (.*)$/.exec(line);
+    return said ? [{ who: said[1] === "User" ? "user" : "tibo", text: said[2]! }] : [];
+  });
+
+export type TiboCallEvent =
+  /** Tibo picked up, or the call goes on after a gap. `seconds` is how long it has lasted. */
+  | { readonly kind: "live"; readonly seconds: number }
+  /** The line to the model dropped and is being opened again. */
+  | { readonly kind: "waiting" }
+  /** A line of the call so far. The same `id` comes again as the line grows. */
+  | { readonly kind: "said"; readonly id: number; readonly who: TiboCallLine["who"]; readonly text: string }
+  /** The caller cut in: whatever of Tibo's voice hasn't played yet is dropped. */
+  | { readonly kind: "cut" }
+  | { readonly kind: "did"; readonly text: string }
+  /** Tibo said goodbye. The caller hangs up once that has played. */
+  | { readonly kind: "bye" }
+  /** The call is over, or never started. `problem` says what went wrong, in words for the caller. */
+  | { readonly kind: "ended"; readonly end: TiboCallEnd; readonly problem?: string };
 
 export const tiboFileUrl = (id: string, download = false) =>
   `/agents/${TIBO_AGENT}/me/${TIBO_FILES_PATH}/${encodeURIComponent(id)}${download ? "?download=1" : ""}`;
@@ -144,7 +197,11 @@ export type TiboClientFrame =
   /** Answer the messages still marked unanswered. */
   | { readonly type: "retry" }
   /** Stop the reply Tibo is working on. What he already did stays done. */
-  | { readonly type: "stop" };
+  | { readonly type: "stop" }
+  | { readonly type: "callStart"; readonly callId: string }
+  /** Takes the call back up on a new connection. */
+  | { readonly type: "callResume"; readonly callId: string }
+  | { readonly type: "callEnd"; readonly callId: string };
 
 export type TiboServerFrame =
   | {
@@ -166,11 +223,14 @@ export type TiboServerFrame =
   | { readonly type: "activity"; readonly activity: TiboActivity }
   | { readonly type: "usage"; readonly remaining: number; readonly limit: number }
   | { readonly type: "limitReached"; readonly limit: number }
+  /** Only to the connection that is on the call. */
+  | { readonly type: "call"; readonly callId: string; readonly event: TiboCallEvent }
   /** With a `clientId`, that message wasn't saved. */
   | { readonly type: "error"; readonly message: string; readonly bubble?: string; readonly clientId?: string };
 
 export type TiboActivityKind =
   | "reply"
+  | "call"
   | "check_in"
   | "reminder"
   | "relay"

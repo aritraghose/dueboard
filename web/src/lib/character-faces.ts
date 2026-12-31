@@ -10,7 +10,7 @@ export interface FaceCells {
 interface FaceDrawing {
   /** The moment to show when the face doesn't move. */
   readonly still: number;
-  readonly cells: (t: number) => FaceCells;
+  cells(t: number, loud?: number): FaceCells;
 }
 
 const art = (x0: number, y0: number, rows: readonly string[]): Cell[] =>
@@ -82,10 +82,10 @@ export const FACES = {
   },
   talking: {
     still: 0.55,
-    cells: (t) => ({
+    cells: (t, loud) => ({
       main: [-10, -7, -4, -1, 2, 5, 8].flatMap((x, i) => {
-        const swing = Math.abs(Math.sin(t * 6 + i * 1.9) * Math.cos(t * 2.3 + i));
-        const h = 1 + Math.round((6 - Math.abs(i - 3) * 1.3) * swing);
+        const swing = Math.abs(Math.sin(t * 6 + i * 1.9) * Math.cos(t * 2.3 + i)) ** (loud === undefined ? 1 : 0.5);
+        const h = 1 + Math.round((6 - Math.abs(i - 3) * 1.3) * swing * (loud ?? 1));
         return bar(x, 26 - h, 2, h * 2);
       }),
       soft: [],
@@ -207,7 +207,13 @@ function cellPath(cells: readonly Cell[]): string {
   return path;
 }
 
-export function drawFace(face: CharacterFace, t: number = FACES[face].still): { main: string; soft: string } {
-  const { main, soft } = FACES[face].cells(t);
+/** `loud`, 0 to 1, moves a talking face with a real voice. */
+export function drawFace(
+  face: CharacterFace,
+  t: number = FACES[face].still,
+  loud?: number,
+): { main: string; soft: string } {
+  const drawing: FaceDrawing = FACES[face];
+  const { main, soft } = drawing.cells(t, loud);
   return { main: cellPath(main), soft: cellPath(soft) };
 }

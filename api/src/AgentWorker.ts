@@ -77,6 +77,9 @@ const AgentWorker = Cloudflare.Worker("AgentWorker", {
   env: {
     AI: Cloudflare.Workers.AI(),
     AI_GATEWAY_ID: Effect.map(Gateway, (gateway) => gateway.gatewayId),
+    // Only for voice calls: live models can't be reached through the `AI` binding (see tibo/live.ts).
+    AI_ACCOUNT_ID: Effect.map(Gateway, (gateway) => gateway.accountId),
+    AI_GATEWAY_TOKEN: Config.Redacted("AI_GATEWAY_TOKEN").pipe(Config.withDefault(Redacted.make(""))),
     TiboAgent: Cloudflare.DurableObject("TiboAgent"),
     CHAT_RATE_LIMIT: Cloudflare.RateLimit(LIMITS.chat.name, bindingProps(LIMITS.chat)),
     AskAgent: Cloudflare.DurableObject("AskAgent"),

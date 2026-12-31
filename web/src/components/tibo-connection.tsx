@@ -3,10 +3,10 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import { useEffect, useRef } from "react";
 import { useAiUsage } from "@/hooks/use-ai-usage";
 import { useRun } from "@/hooks/use-tasks";
-import type { TiboStore } from "@/lib/tibo-store";
+import type { TiboSocket, TiboStore } from "@/lib/tibo-store";
 
 export function TiboConnection({ userId, store }: { userId: string; store: TiboStore }) {
-  const socket = useRef<{ send: (data: string) => void } | null>(null);
+  const socket = useRef<TiboSocket | null>(null);
   const agent = useAgent({
     agent: "TiboAgent",
     name: userId,
@@ -15,6 +15,8 @@ export function TiboConnection({ userId, store }: { userId: string; store: TiboS
     onMessage: (event: MessageEvent) => store.receiveRaw(event.data),
   });
   socket.current = agent;
+  // Tibo's voice on a call comes as binary frames.
+  agent.binaryType = "arraybuffer";
 
   useEffect(() => () => store.attach(null), [store]);
 

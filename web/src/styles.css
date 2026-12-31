@@ -55,6 +55,39 @@
 @utility character-edge {
   filter: drop-shadow(0 0 0.75px rgb(255 255 255 / 85%)) drop-shadow(0 0 0.5px rgb(255 255 255 / 55%));
 }
+/* The page backdrop's dithered sky, inside one surface. */
+@utility call-sky {
+  isolation: isolate;
+  background: var(--sky-high);
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+  &::before {
+    background: var(--sky-mid);
+    mask:
+      url("./assets/dither.png") 0 30% / 16px 256px repeat-x,
+      linear-gradient(#000, #000) 0 calc(30% + 256px) / 100% 100% no-repeat;
+  }
+  &::after {
+    background: var(--sky-low);
+    mask: url("./assets/dither.png") left bottom / 16px 256px repeat-x;
+  }
+  &:is(.dark *) {
+    background: var(--page-gradient);
+    &::before {
+      display: none;
+    }
+    &::after {
+      background: var(--star);
+      mask: url("./assets/stars.png") 0 0 / 1600px 1200px;
+    }
+  }
+}
 @utility tibo-ellipsis {
   &::after {
     content: "...";

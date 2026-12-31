@@ -153,7 +153,7 @@ bun run dev:web   # terminal 2, open the printed websiteUrl
 1. In Google Cloud console → Google Auth platform, create a **Web application** client with scopes `openid`, `email`, `profile`.
 2. Add redirect URIs `http://localhost:1339/api/auth/callback/google` (the website's dev port, fixed in `api/src/dev-ports.ts` with `strictPort`; the ApiWorker, DomainWorker and AgentWorker take 1337, 1338 and 1340) and `<websiteUrl>/api/auth/callback/google` per deployed stage.
 3. Copy `api/.env.example` to:
-   - `api/.env` (dev): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+   - `api/.env` (dev): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and for voice calls `AI_GATEWAY_TOKEN` (see the template).
    - `api/.env.<stage>` (each deployed stage, such as `.env.staging`): the same, plus `AUTH_BASE_URL` set to that stage's website origin. All `.env*` files but the template are gitignored.
    - The `production` stage uses `api/.env.prod`. Never name a stage file `.env.production`, `.env.development`, `.env.test` or `.env.local`: Bun loads those by itself, and `alchemy dev` runs with `NODE_ENV=production`, so a `.env.production` would override `api/.env` in local dev.
 
@@ -175,7 +175,8 @@ Deploy `api` first; destroy in reverse order. A commented `Neon.Connect` alterna
 1. `api/.env.<stage>`: the Google client's id and secret, and `AUTH_BASE_URL`, the stage's website origin. With a custom domain (the plan: `dueboard.com`) it's known up front. On a workers.dev URL it isn't known before the first deploy, so the first `api` deploy uses a stand-in https origin; deploy `web`, set `AUTH_BASE_URL` to the `websiteUrl` it printed, and deploy `api` again (this also points the Turnstile widget at the real hostname).
 2. Google Cloud console: add `<websiteUrl>/api/auth/callback/google` to the OAuth client's redirect URIs.
 3. Cloudflare dashboard → AI → AI Gateway → the stage's gateway (the `aiGatewayId` output) → Provider Keys: add the Google AI Studio key (Tibo's replies and background work) and the Meta key (pictures), each with the `default` alias, plus the key of any other family you turn on. The gateway requires authentication, and calls go to each provider's own endpoint (Muse with `cf-aig-no-wholesale`), so nothing falls back to Unified Billing.
-4. Optional: `AI_MONTHLY_MESSAGE_QUOTA` in the env file (default 150).
+4. For voice calls: the same gateway → Settings → **Create token for this gateway**, then edit that token under **Manage account → Account API tokens** and add **Workers AI → Read** for the entire account (live calls answer 401 without it, whatever the docs say, as of 2026-12-31). Save it as `AI_GATEWAY_TOKEN` in the env file, then deploy `api` again. Without it everything but calling works.
+5. Optional: `AI_MONTHLY_MESSAGE_QUOTA` in the env file (default 150).
 
 ### Dependencies
 

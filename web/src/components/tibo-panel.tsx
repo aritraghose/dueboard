@@ -2,13 +2,15 @@ import { ClientOnly, useRouterState } from "@tanstack/react-router";
 import { type LucideIcon, XIcon } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CharacterLoading } from "@/components/character-loading";
+import { CallBar, CallScreen } from "@/components/tibo-call";
 import { TiboMark } from "@/components/tibo-mark";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSuppressTiboUnread } from "@/hooks/use-notifications";
-import { TiboContext, useTibo, useTiboFace, useTiboUnread } from "@/hooks/use-tibo";
+import { TiboContext, useTibo, useTiboCall, useTiboFace, useTiboUnread } from "@/hooks/use-tibo";
 import { isDemo } from "@/lib/demo";
+import { createTiboCalls } from "@/lib/tibo-call";
 import { createTiboStore, type TiboStore } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
 
@@ -24,14 +26,41 @@ const TiboThread = lazy(() => import("@/components/tibo-thread").then((module) =
 
 export function TiboProvider({ userId, children }: { userId: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const [store] = useState(createTiboStore);
-  const value = useMemo(() => ({ open, setOpen, store }), [open, store]);
+  // Made together: a store tells one `TiboCalls` about its calls.
+  const [{ store, calls }] = useState(() => {
+    const store = createTiboStore();
+    return { store, calls: createTiboCalls(store) };
+  });
+  const value = useMemo(() => ({ open, setOpen, store, calls }), [open, store, calls]);
+  useEffect(() => {
+    // Leaving the page or signing out hangs up.
+    window.addEventListener("pagehide", calls.hangUp);
+    return () => {
+      window.removeEventListener("pagehide", calls.hangUp);
+      calls.hangUp();
+    };
+  }, [calls]);
   return (
     <TiboContext.Provider value={value}>
       {children}
       <TiboConnectionGate open={open} userId={userId} store={store} />
       <TiboSheet open={open} onOpenChange={setOpen} />
+      <CallScreen />
+      <FloatingCallBar />
     </TiboContext.Provider>
+  );
+}
+
+/** Follows the user around the app. Where the chat is open, the bar sits in it instead. */
+function FloatingCallBar() {
+  const { open } = useTibo();
+  // The page on screen, not the one being opened.
+  const onInbox = useRouterState({
+    select: (state) => (state.resolvedLocation ?? state.location).pathname === "/inbox",
+  });
+  if (open || onInbox) return null;
+  return (
+    <CallBar className="fixed right-20 bottom-[calc(6.25rem+env(safe-area-inset-bottom))] left-3 z-40 md:right-4 md:bottom-4 md:left-auto md:w-80" />
   );
 }
 
@@ -42,6 +71,7 @@ function TiboConnectionGate({ open, userId, store }: { open: boolean; userId: st
     () => store.getState().awaitingReply,
     () => false,
   );
+  const calling = useTiboCall() !== null;
   const suppressUnread = useSuppressTiboUnread();
 
   useEffect(() => {
@@ -59,7 +89,7 @@ function TiboConnectionGate({ open, userId, store }: { open: boolean; userId: st
     return () => clearTimeout(timer);
   }, [open, onInbox, awaitingReply, store]);
 
-  if (!open && !onInbox && !awaitingReply) return null;
+  if (!open && !onInbox && !awaitingReply && !calling) return null;
   return (
     <ClientOnly>
       <Suspense fallback={null}>

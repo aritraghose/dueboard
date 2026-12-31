@@ -2,6 +2,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import { useCharacterFace } from "@/hooks/use-character-face";
 import { useTiboUnreadNotification } from "@/hooks/use-notifications";
 import type { CharacterFace } from "@/lib/character-faces";
+import type { TiboCallState, TiboCalls } from "@/lib/tibo-call";
 import { tiboFace } from "@/lib/tibo-face";
 import { canStop, type TiboStore, type TiboThreadState } from "@/lib/tibo-store";
 
@@ -9,6 +10,7 @@ export type TiboState = {
   open: boolean;
   setOpen: (open: boolean) => void;
   store: TiboStore;
+  calls: TiboCalls;
 };
 
 export const TiboContext = createContext<TiboState | undefined>(undefined);
@@ -22,6 +24,12 @@ export function useTibo(): TiboState {
 export function useTiboThread(): TiboThreadState {
   const { store } = useTibo();
   return useSyncExternalStore(store.subscribe, store.getState, store.getState);
+}
+
+/** The call with Tibo, if there is one. */
+export function useTiboCall(): TiboCallState | null {
+  const { calls } = useTibo();
+  return useSyncExternalStore(calls.subscribe, calls.getState, () => null);
 }
 
 export function useTiboUnread(): boolean {

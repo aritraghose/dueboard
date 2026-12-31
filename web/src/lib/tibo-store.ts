@@ -2,6 +2,8 @@ import {
   previewText,
   type TiboActivity,
   type TiboAttachment,
+  type TiboCallEvent,
+  type TiboClientFrame,
   type TiboMessage,
   type TiboQuote,
   type TiboServerFrame,
@@ -68,16 +70,23 @@ export const canStop = ({ activities, connected, stopping }: TiboThreadState): b
   !stopping &&
   Object.values(activities).some((activity) => activity.kind === "reply" && activity.status === "running");
 
+/** The open connection. Calls also send sound over it. */
+export interface TiboSocket {
+  readonly send: (data: string | ArrayBuffer) => void;
+}
+
 export type TiboStore = ReturnType<typeof createTiboStore>;
 
 export function createTiboStore() {
   let state = initial;
   const listeners = new Set<() => void>();
-  let socket: { send: (data: string) => void } | null = null;
+  let socket: TiboSocket | null = null;
   let viewers = 0;
   let onCharged: (() => void) | undefined;
   let onChanged: ((keys: readonly string[]) => void) | undefined;
   let onRead: (() => void) | undefined;
+  let onCall: ((callId: string, event: TiboCallEvent) => void) | undefined;
+  let onSound: ((sound: ArrayBuffer) => void) | undefined;
 
   const set = (patch: Partial<TiboThreadState>) => {
     state = { ...state, ...patch };
@@ -158,6 +167,9 @@ export function createTiboStore() {
           messages: state.messages.map((message) => (message.id === frame.message.id ? frame.message : message)),
         });
         return;
+      case "call":
+        onCall?.(frame.callId, frame.event);
+        return;
       case "changed":
         onChanged?.(frame.keys);
         return;
@@ -231,11 +243,12 @@ export function createTiboStore() {
       return () => listeners.delete(listener);
     },
 
-    attach(next: { send: (data: string) => void } | null) {
+    attach(next: TiboSocket | null) {
       socket = next;
       set({ connected: next !== null, ...(next === null ? { typing: false, loadingOlder: false } : {}) });
     },
     receiveRaw(data: unknown) {
+      if (data instanceof ArrayBuffer) onSound?.(data);
       if (typeof data !== "string") return;
       try {
         const frame = JSON.parse(data) as TiboServerFrame;
@@ -303,6 +316,18 @@ export function createTiboStore() {
       if (!socket || !oldest || !state.hasMore || state.loadingOlder) return;
       socket.send(JSON.stringify({ type: "loadOlder", beforeId: oldest.id }));
       set({ loadingOlder: true });
+    },
+    sendCall(frame: Extract<TiboClientFrame, { type: `call${string}` }>) {
+      socket?.send(JSON.stringify(frame));
+    },
+    sendSound(sound: ArrayBuffer) {
+      socket?.send(sound);
+    },
+    onCall(listener: typeof onCall) {
+      onCall = listener;
+    },
+    onSound(listener: typeof onSound) {
+      onSound = listener;
     },
     onCharged(listener: (() => void) | undefined) {
       onCharged = listener;

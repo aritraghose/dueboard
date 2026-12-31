@@ -301,6 +301,39 @@ export async function checkOutgoing(
   return verdict;
 }
 
+// ─── Voice calls ────────────────────────────────────────────────────────────────────────────────
+
+export const personQuestions = (username: string): DecisionQuestions => ({
+  asked: yesNo(
+    `On a phone call, did the assistant say the username "${username}" out loud and ask the user whether that's the right person?`,
+    `It named this username, even if written down a little differently from how it sounds, and asked if that's who they mean.`,
+    "It only used a first name, asked for the username, asked something else, or didn't ask anything.",
+  ),
+  confirmed: yesNo(
+    `On a phone call, the assistant asked whether the user means the person with the username "${username}". Did the user confirm that this is the right person?`,
+    "The user agreed, in any language: yes, right, exactly, that's the one.",
+    "The user said no, corrected the name, asked something back, changed the subject, or didn't answer the question.",
+  ),
+});
+
+/** Whether the assistant named exactly who a message goes to and the user said yes. Null when it can't be checked. */
+export async function confirmsPerson(
+  run: DecisionRunner,
+  { asked, said }: { readonly asked: string; readonly said: string },
+  username: string,
+): Promise<boolean | null> {
+  const result = await decide(
+    run,
+    [
+      { type: "text", text: `The assistant said:\n${asked}\n\n` },
+      { type: "text", text: `The user answered:\n${said}` },
+    ],
+    personQuestions(username),
+  );
+  if (!result.ok) return null;
+  return (result.probabilities.asked ?? 0) >= 0.5 && (result.probabilities.confirmed ?? 0) >= 0.5;
+}
+
 // ─── The Ask page ───────────────────────────────────────────────────────────────────────────────
 
 export const ASK_COVERAGE_QUESTIONS: DecisionQuestions = {

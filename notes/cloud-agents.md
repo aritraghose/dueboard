@@ -66,7 +66,7 @@ http://localhost:1339/api/auth/dev/login/bea
 - Both start with an empty board and aren't connected to each other. Make what you need in the app.
 - A 404 means the servers aren't running under `alchemy dev` on a `dev_` stage, the address isn't localhost, or another website opened the link.
 
-Then use the feature as a person would: do the thing you changed, reload, and look for errors in the browser console and in `logs/`. For UI work, take screenshots in light and dark, wide and narrow. Tibo replies only once this stage's AI Gateway has a provider key.
+Then use the feature as a person would: do the thing you changed, reload, and look for errors in the browser console and in `logs/`. For UI work, take screenshots in light and dark, wide and narrow. Tibo replies only once this stage's AI Gateway has a provider key, and picks up calls only if `AI_GATEWAY_TOKEN` is set too.
 
 In your summary, say what you checked in the running app, what you checked only with tests, and what you couldn't check.
 
@@ -81,6 +81,7 @@ Use the separate development Cloudflare account and Neon organization, never the
 | `NEON_API_KEY` | an organization key for the development organization |
 | `ALCHEMY_STAGE` | `dev_cloud` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | any placeholder |
+| `AI_GATEWAY_TOKEN` | optional, for voice calls with Tibo: a second token for that account with only **AI Gateway Run** and **Workers AI Read** |
 
 Once, in the development Cloudflare account:
 
@@ -97,7 +98,7 @@ Leave `AUTH_BASE_URL` unset. Use 16 GB of memory if you can.
 
 The machine must be able to reach `*.cloudflare.com`, `*.workers.dev`, `*.neon.tech`, `bun.com`, `github.com` and `*.githubusercontent.com` (Bun's download) over HTTPS, the npm registry, and **`*.neon.tech` on port 5432**. That last one is a plain database connection, and environments that send everything through a web proxy block it.
 
-After the first successful run, add the Google AI Studio key (alias `default`) to the stage's new AI Gateway, so Tibo can reply.
+After the first successful run, add the Google AI Studio key (alias `default`) to the stage's new AI Gateway, so Tibo can reply. Voice calls need that key too, plus `AI_GATEWAY_TOKEN`. Don't reuse `CLOUDFLARE_API_TOKEN` for it: that one can change the whole account, and this one is handed to the running Worker.
 
 What's known about each provider, as of 2026-12-30:
 

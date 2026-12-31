@@ -23,6 +23,7 @@ import {
   type LucideIcon,
   MessageCircleIcon,
   PenLineIcon,
+  PhoneIcon,
   SparklesIcon,
   SunriseIcon,
   WrenchIcon,
@@ -151,6 +152,7 @@ function LoadFailed({ what, retry }: { what: string; retry: () => void }) {
 
 const KIND_ICON: Record<TiboActivityKind, LucideIcon> = {
   reply: MessageCircleIcon,
+  call: PhoneIcon,
   check_in: SunriseIcon,
   reminder: AlarmClockIcon,
   relay: ArrowLeftRightIcon,

@@ -272,7 +272,7 @@ export async function searchConversation(
   const excerpts = [
     ...keywordMessages.map((hit) => ({
       day: dayIn(ctx.timeZone, new Date(hit.createdAt)),
-      who: WHO[hit.role],
+      who: hit.call ? "a voice call you two had" : WHO[hit.role],
       text: hit.snippet,
     })),
     ...summaryExcerpts.values(),
@@ -300,19 +300,22 @@ export async function remember(
     kind: TiboMemoryKind;
     replaces: readonly string[];
     sourceMessageId: string | null;
+    /** The call it was said on. Its message, under this id, is only saved once the call ends. */
+    callId?: string;
     eventDate?: string | null;
     turn?: RememberTurnContext;
   },
 ) {
   const sourceMessage = input.sourceMessageId ? ctx.thread.get(input.sourceMessageId) : null;
-  if (!sourceMessage || sourceMessage.role !== "user" || sourceMessage.flagged) {
+  const sourceId = input.callId ?? (sourceMessage?.role === "user" && !sourceMessage.flagged ? sourceMessage.id : null);
+  if (sourceId === null) {
     return {
       memory: null,
       replaced: [],
       answer: { error: "Not saved: can only remember something from the user's own message." },
     };
   }
-  const userText = (input.turn ? input.turn.userText : sourceMessage.body).trim();
+  const userText = (input.turn ? input.turn.userText : (sourceMessage?.body ?? "")).trim();
   if (!userText) {
     return {
       memory: null,
@@ -340,7 +343,7 @@ export async function remember(
     source: "explicit",
     eventDate: input.eventDate ?? null,
     expiresAt: computeExpiry(input.kind, 3, input.eventDate ?? null, null, ctx.timeZone, now),
-    sourceMessageIds: [sourceMessage.id],
+    sourceMessageIds: [sourceId],
     at: now,
   });
   if (replacing.length > 0)

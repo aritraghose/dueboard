@@ -10,7 +10,11 @@ export function DemoTiboConnection({ store }: { store: TiboStore }) {
   useEffect(() => {
     store.onChanged((keys) => void run(Reactivity.invalidate([...keys])));
     const agent = connectDemoTibo((frame) => store.receiveRaw(JSON.stringify(frame)));
-    store.attach(agent);
+    store.attach({
+      send: (data) => {
+        if (typeof data === "string") agent.send(data);
+      },
+    });
     return () => {
       agent.close();
       store.attach(null);

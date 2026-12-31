@@ -45,6 +45,7 @@ import {
   useDraftFiles,
   useFileDrop,
 } from "@/components/tibo-attachments";
+import { CallBar, CallButton, CallCard } from "@/components/tibo-call";
 import { shownReceipts, TiboItemsProvider, TiboReceipts } from "@/components/tibo-items";
 import { TiboMark } from "@/components/tibo-mark";
 import { Bubble, BubbleContent, BubbleReactions } from "@/components/ui/bubble";
@@ -64,6 +65,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { MicButton, RecordingBar } from "@/components/voice-note";
 import { useTibo, useTiboFace, useTiboThread } from "@/hooks/use-tibo";
 import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
+import { isDemo } from "@/lib/demo";
 import { canStop, type TiboThreadState } from "@/lib/tibo-store";
 import { cn } from "@/lib/utils";
 
@@ -133,6 +135,7 @@ export function TiboThread({
                 fullPage ? "md:w-1/2 md:px-0" : "md:w-[88%] md:px-4",
               )}
             >
+              <CallBar className="shadow-md" />
               {thread.limitReached ? (
                 <LimitNotice onNavigate={onNavigate} />
               ) : (
@@ -196,9 +199,9 @@ function ThreadHeader({
           </p>
         </div>
       </div>
-      {headerEnd && (
+      {(headerEnd || !isDemo()) && (
         <div className="pointer-events-auto absolute top-3 right-3 flex items-center gap-2">
-          {React.Children.toArray(headerEnd).map((control, index) => (
+          {React.Children.toArray([!isDemo() && <CallButton key="call" />, headerEnd]).map((control, index) => (
             <div key={index} className="rounded-full border border-bubble-tibo-border bg-bubble-tibo shadow-md">
               {control}
             </div>
@@ -255,9 +258,10 @@ type Entry =
       tail?: boolean;
     }
   | { kind: "error"; key: string; side: "tibo"; body: string; at: number }
-  | { kind: "notice"; key: string; side: "center"; at: number; confirm: TiboConfirm };
+  | { kind: "notice"; key: string; side: "center"; at: number; confirm: TiboConfirm }
+  | { kind: "call"; key: string; side: "center"; at: number; message: TiboMessage };
 
-type BubbleEntry = Exclude<Entry, { kind: "notice" }>;
+type BubbleEntry = Exclude<Entry, { side: "center" }>;
 
 type Group = { key: string; side: "user" | "tibo" | "center"; day: string | null; entries: Entry[] };
 
@@ -266,21 +270,23 @@ const dayKey = (at: number) => new Date(at).toDateString();
 function groupEntries(thread: TiboThreadState): Group[] {
   const entries: Entry[] = [
     ...thread.messages
-      .filter((message) => message.role !== "system_event")
+      .filter((message) => message.role !== "system_event" || message.call)
       .flatMap((message: TiboMessage): Entry[] => [
-        {
-          kind: "message",
-          key: message.clientId ?? message.id,
-          side: message.role === "user" ? "user" : "tibo",
-          body: typedBody(message),
-          at: message.createdAt,
-          message,
-          seen: message.seen === true,
-          ...(message.unanswered ? { failed: "unanswered" as const } : {}),
-          ...(message.reaction ? { reaction: message.reaction } : {}),
-          ...(message.replyTo ? { replyTo: message.replyTo } : {}),
-          ...(message.attachments ? { attachments: message.attachments } : {}),
-        },
+        message.call
+          ? { kind: "call", key: message.id, side: "center", at: message.createdAt, message }
+          : {
+              kind: "message",
+              key: message.clientId ?? message.id,
+              side: message.role === "user" ? "user" : "tibo",
+              body: typedBody(message),
+              at: message.createdAt,
+              message,
+              seen: message.seen === true,
+              ...(message.unanswered ? { failed: "unanswered" as const } : {}),
+              ...(message.reaction ? { reaction: message.reaction } : {}),
+              ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+              ...(message.attachments ? { attachments: message.attachments } : {}),
+            },
         ...(message.confirm && message.confirm.status !== "pending"
           ? [
               {
@@ -422,8 +428,14 @@ function ThreadMessages({
               )}
               {group.day && <DaySeparator at={group.entries[0]?.at ?? Date.now()} />}
               {group.side === "center" ? (
-                group.entries.map(
-                  (entry) => entry.kind === "notice" && <ConfirmNotice key={entry.key} confirm={entry.confirm} />,
+                group.entries.map((entry) =>
+                  entry.kind === "call" ? (
+                    <CallCard key={entry.key} message={entry.message}>
+                      <TurnActions message={entry.message} onConfirm={actions.onConfirm} />
+                    </CallCard>
+                  ) : (
+                    entry.kind === "notice" && <ConfirmNotice key={entry.key} confirm={entry.confirm} />
+                  ),
                 )
               ) : (
                 <GroupView
@@ -529,7 +541,7 @@ function GroupView({
       )}
       <MessageContent className={cn("gap-0.5", tibo ? "pr-8" : "pl-10")}>
         {group.entries
-          .filter((entry): entry is BubbleEntry => entry.kind !== "notice")
+          .filter((entry): entry is BubbleEntry => entry.side !== "center")
           .map((entry, index) => (
             <EntryView
               key={entry.key}

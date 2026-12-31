@@ -25,6 +25,8 @@ export function activityFace({ kind, label }: Pick<TiboActivity, "kind" | "label
       return "writing";
     case "reminder":
       return "scheduling";
+    case "call":
+      return "listening";
     default:
       return "thinking";
   }
